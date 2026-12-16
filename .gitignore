@@ -1,0 +1,11 @@
+node_modules
+dist
+coverage
+*.local
+.DS_Store
+.artifacts
+
+.env*
+fitness-log-*.json
+docs/test-run-log.txt
+docs/vitest-results.json

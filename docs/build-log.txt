@@ -1,0 +1,13 @@
+
+> iron-memo@1.0.0 build
+> tsc --noEmit && vite build
+
+vite v7.3.8 building client environment for production...
+transforming...
+✓ 2659 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   1.44 kB │ gzip:   0.74 kB
+dist/assets/index-BF372xl7.css   20.16 kB │ gzip:   5.01 kB
+dist/assets/index-BXp6rfnK.js   466.50 kB │ gzip: 145.88 kB
+✓ built in 6.72s

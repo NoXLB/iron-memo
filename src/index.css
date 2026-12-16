@@ -1,0 +1,307 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ---------------------------------------------------------------------------
+   双主题 CSS 变量（DESIGN_SPEC.md §3）
+   首次跟随系统、手动切换后持久化；所有组件统一使用语义变量，不硬编码覆盖。
+--------------------------------------------------------------------------- */
+:root {
+  --bg-app: #f4f4f5;
+  --bg-app-outer: #ebebee; /* 桌面端外层背景，略深以区分主体（移动端主体满宽不露出） */
+  --bg-surface: #ffffff;
+  --bg-surface-hover: #fafafa;
+  --bg-subtle: #e4e4e7;
+  --border-subtle: #e4e4e7;
+  --text-primary: #18181b;
+  --text-secondary: #71717a;
+  --text-muted: #a1a1aa;
+  --accent-bg: #18181b;
+  --accent-fg: #ffffff;
+  --signal-amber: #d97706;
+  --signal-green: #16a34a;
+  --signal-danger: #dc2626;
+  --chart-line: #18181b;
+  --overlay: rgba(0, 0, 0, 0.45);
+  --scrim-bg: rgba(244, 244, 245, 0.88);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.03);
+  --green-soft-bg: rgba(22, 163, 74, 0.08);
+  --green-soft-border: rgba(22, 163, 74, 0.45);
+  --danger-soft-bg: rgba(220, 38, 38, 0.08);
+  --amber-soft-bg: rgba(217, 119, 6, 0.08);
+  --success-soft-bg: rgba(22, 163, 74, 0.1);
+  color-scheme: light;
+}
+
+html.dark {
+  --bg-app: #09090b;
+  --bg-app-outer: #050506; /* 桌面端外层背景，略深于主体 */
+  --bg-surface: #18181b;
+  --bg-surface-hover: #222226;
+  --bg-subtle: #27272a;
+  --border-subtle: #27272a;
+  --text-primary: #fafafa;
+  --text-secondary: #a1a1aa;
+  --text-muted: #52525b;
+  --accent-bg: #a3e635;
+  --accent-fg: #09090b;
+  --signal-amber: #f59e0b;
+  --signal-green: #22c55e;
+  --signal-danger: #ef4444;
+  --chart-line: #a3e635;
+  --overlay: rgba(0, 0, 0, 0.6);
+  --scrim-bg: rgba(9, 9, 11, 0.88);
+  --shadow-card: none;
+  --green-soft-bg: rgba(34, 197, 94, 0.1);
+  --green-soft-border: rgba(34, 197, 94, 0.45);
+  --danger-soft-bg: rgba(239, 68, 68, 0.1);
+  --amber-soft-bg: rgba(245, 158, 11, 0.1);
+  --success-soft-bg: rgba(34, 197, 94, 0.12);
+  color-scheme: dark;
+}
+
+@layer base {
+  * {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  html,
+  body {
+    min-height: 100%;
+  }
+
+  html {
+    touch-action: manipulation;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+
+  body {
+    margin: 0;
+    background-color: var(--bg-app);
+    color: var(--text-primary);
+    font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB',
+      'Microsoft YaHei', sans-serif;
+    -webkit-font-smoothing: antialiased;
+    font-variant-numeric: tabular-nums;
+    transition: background-color 200ms ease, color 200ms ease;
+    overscroll-behavior-y: none;
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+    color: inherit;
+  }
+
+  input[type='date'] {
+    -webkit-appearance: none;
+    appearance: none;
+  }
+
+  input[type='number']::-webkit-outer-spin-button,
+  input[type='number']::-webkit-inner-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+
+  input[type='number'] {
+    -moz-appearance: textfield;
+    appearance: textfield;
+  }
+
+  ::selection {
+    background: var(--bg-subtle);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--text-secondary);
+    outline-offset: 2px;
+  }
+}
+
+@layer utilities {
+  .no-scrollbar {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* 语义颜色工具类：统一消费主题 CSS 变量 */
+  .bg-app {
+    background-color: var(--bg-app);
+  }
+  .app-outer {
+    background-color: var(--bg-app-outer);
+  }
+  .border-l-amber {
+    border-left-color: var(--signal-amber);
+  }
+  .bg-surface {
+    background-color: var(--bg-surface);
+  }
+  .bg-surface-hover {
+    background-color: var(--bg-surface-hover);
+  }
+  .bg-subtle {
+    background-color: var(--bg-subtle);
+  }
+  .bg-accent {
+    background-color: var(--accent-bg);
+  }
+  .bg-amber-soft {
+    background-color: var(--amber-soft-bg);
+  }
+  .bg-green-soft {
+    background-color: var(--green-soft-bg);
+  }
+  .bg-danger-soft {
+    background-color: var(--danger-soft-bg);
+  }
+  .border-subtle {
+    border-color: var(--border-subtle);
+  }
+  .border-green-soft {
+    border-color: var(--green-soft-border);
+  }
+  .border-amber {
+    border-color: var(--signal-amber);
+  }
+  .border-danger {
+    border-color: var(--signal-danger);
+  }
+  .text-primary {
+    color: var(--text-primary);
+  }
+  .text-secondary {
+    color: var(--text-secondary);
+  }
+  .text-muted {
+    color: var(--text-muted);
+  }
+  .text-accent {
+    color: var(--accent-fg);
+  }
+  .text-amber {
+    color: var(--signal-amber);
+  }
+  .text-green {
+    color: var(--signal-green);
+  }
+  .text-danger {
+    color: var(--signal-danger);
+  }
+  .bg-amber {
+    background-color: var(--signal-amber);
+  }
+  .bg-green {
+    background-color: var(--signal-green);
+  }
+  .bg-danger {
+    background-color: var(--signal-danger);
+  }
+  .bg-scrim {
+    background-color: var(--scrim-bg);
+  }
+  .bg-overlay {
+    background-color: var(--overlay);
+  }
+  .safe-bottom {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}
+
+@layer components {
+  /* 表面、按钮、输入等基础组件，全部消费 CSS 变量 */
+  .surface {
+    background-color: var(--bg-surface);
+    border-color: var(--border-subtle);
+    box-shadow: var(--shadow-card);
+  }
+
+  .card-press {
+    transition: transform 100ms ease, background-color 150ms ease, border-color 150ms ease;
+  }
+
+  .card-press:active {
+    transform: scale(0.985);
+    background-color: var(--bg-surface-hover);
+  }
+
+  .btn-primary {
+    background-color: var(--accent-bg);
+    color: var(--accent-fg);
+    transition: transform 100ms ease, opacity 150ms ease;
+  }
+
+  .btn-primary:active {
+    transform: scale(0.985);
+  }
+
+  .btn-secondary {
+    background-color: var(--bg-subtle);
+    color: var(--text-primary);
+    transition: transform 100ms ease, background-color 150ms ease;
+  }
+
+  .btn-secondary:active {
+    transform: scale(0.985);
+  }
+
+  .btn-danger {
+    background-color: var(--danger-soft-bg);
+    color: var(--signal-danger);
+    border: 1px solid transparent;
+  }
+
+  .input-base {
+    width: 100%;
+    min-height: 44px;
+    border-radius: 12px;
+    background-color: var(--bg-subtle);
+    border: 1px solid transparent;
+    color: var(--text-primary);
+    padding: 0 12px;
+    font-size: 16px; /* >= 16px prevents iOS Safari zoom-on-focus */
+    line-height: 1.25;
+    font-variant-numeric: tabular-nums;
+    transition: border-color 150ms ease, background-color 150ms ease;
+  }
+
+  .input-base::placeholder {
+    color: var(--text-muted);
+  }
+
+  .input-base:focus {
+    outline: none;
+    border-color: var(--text-secondary);
+    background-color: var(--bg-surface);
+  }
+
+  .input-base[aria-invalid='true'] {
+    border-color: var(--signal-danger);
+  }
+}
+
+/* 图表断线：折线路径的虚线间隔由 SVG 属性控制，这里仅保留绘制动画的尊重设置 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -1,0 +1,35 @@
+
+> iron-memo@1.0.0 e2e:local
+> node scripts/e2e-local.mjs
+
+PASS  子路径 /iron-memo/ 首次打开（空状态、4 个默认部位、零动作、浅色） — pills=全部/胸/肩/背/腹, cards=0, badResponses=0, errors=0
+PASS  390×844 浅色首屏：10 个动作中完整可见 10 张（≥7）、卡片高度 64.4–64.4px、提示竖条 3px、第二行高度 15px（未挤出第三行） — heights=[64.4], hintBarBg=rgb(217, 119, 6), amber=rgb(217, 119, 6), row2Height=15, mainWidth=390, scrollWidth=390, hintTextDisplay=block, errors=0
+PASS  390×844 深色首屏：10 个动作中完整可见 10 张（≥7）、卡片高度 64.4–64.4px、提示竖条 3px、第二行高度 15px（未挤出第三行） — heights=[64.4], hintBarBg=rgb(245, 158, 11), amber=rgb(245, 158, 11), row2Height=15, mainWidth=390, scrollWidth=390, hintTextDisplay=block, errors=0
+PASS  320 窄屏长名称 + 自定义单位 + 提示：卡片高度与两行结构不破、提示文字收折但保留 ArrowUp 图标与 aria-label、无横向溢出 — {"cardWidth":292,"cardHeight":64.375,"rowHeight":15,"scrollWidth":320,"innerWidth":320,"hintIconVisible":true,"hintIconAria":"需要增加重量","hintTextDisplay":"none","hasThirdRow":1}
+PASS  详情页 浅色：底部栏贴合视口底边、宽度 390、滚动区预留 > 栏高；3 个连续同单位区间（kg 区间 4 点连 1 条线；45 lb 与 3 片各为单点区间不连线）；仅 kg 阶段有差值 +5 kg，跨单位阶段无差值 — {"actionBarBottom":844,"actionBarHeight":73,"actionBarWidth":390,"innerWidth":390,"innerHeight":844,"mainPaddingBottom":"97px","runs":3,"lines":1,"deltas":["+5 kg"],"chartWidth":324,"scrollWidth":390,"theme":"","bg":"rgb(244, 244, 245)"}
+PASS  详情页 浅色滚动到底：最后一条历史操作按钮完全位于底部栏上方（可触达） — {"ok":true,"rowBottom":507,"barTop":771}
+PASS  详情页 深色：底部栏贴合视口底边、宽度 390、滚动区预留 > 栏高；3 个连续同单位区间（kg 区间 4 点连 1 条线；45 lb 与 3 片各为单点区间不连线）；仅 kg 阶段有差值 +5 kg，跨单位阶段无差值 — {"actionBarBottom":844,"actionBarHeight":73,"actionBarWidth":390,"innerWidth":390,"innerHeight":844,"mainPaddingBottom":"97px","runs":3,"lines":1,"deltas":["+5 kg"],"chartWidth":324,"scrollWidth":390,"theme":"dark","bg":"rgb(9, 9, 11)"}
+PASS  详情页 深色滚动到底：最后一条历史操作按钮完全位于底部栏上方（可触达） — {"ok":true,"rowBottom":507,"barTop":771}
+PASS  T18 本地子路径模拟：进入详情 #/exercise/ex_2 后刷新 → HTTP 200、Hash 路由恢复到同一动作、资源正常 — url=http://127.0.0.1:56977/iron-memo/#/exercise/ex_2, status=200, title=上斜哑铃卧推, errors=0
+PASS  T18 本地子路径模拟：详情返回首页后保留原部位筛选“胸”，仅显示该部位动作 — selected=胸, cards=exercise-card-ex_1,exercise-card-ex_2
+PASS  主题手动切换为深色后写入 fitness_tracker_theme，刷新后仍为深色 — stored=dark, darkAfterReload=true
+PASS  首次无本地偏好时跟随系统深色主题 — dark=true
+PASS  E2E：空状态新增杠铃卧推 20+12.5×2 kg → 总重预览 45 kg、卡片显示 45 kg / 20+12.5×2 / 1 次 · 今天，无提示 — {"previewText":"45 kg","cardData":{"weight":"45","today":"true","hint":"false"},"cardText":"卧推45kg20+12.5×21 次 · 今天"}
+PASS  E2E：修改今日配重 12.5→15（总重 45→50）通过编辑记录原位更新并保留原日志 ID、仅 1 条日志 — {"simText":"保存后共 1 个阶段，当前阶段：50 kg · 1 次（起始 2026-12-16，跨度 0 天）收起","newTotal":"50","logsAfter":[{"id":"log_1797384600000_x871ll6m","date":"2026-12-16","calcType":"barbell","unit":"kg","totalWeight":50,"baseWeight":20,"sideWeight":15}]}
+PASS  E2E：同日新增不同记录展示原值 50 kg / 新值 55 kg；取消不变；确认覆盖后原位更新且日志 ID 与条数不变 — {"simOverwrite":"将覆盖 2026-12-16 的原记录；保存后共 1 个阶段，当前阶段：55 kg · 1 次（起始 2026-12-16，跨度 0 天）收起","original":"2026-12-16 · 杠铃 · 空杆 20 + 单边 15 × 2 · 总重 50 kg","incoming":"2026-12-16 · 杠铃 · 空杆 20 + 单边 17.5 × 2 · 总重 55 kg","afterCancelTotal":50,"overwrittenTotal":"55","afterOverwrite":[{"id":"log_1797384600000_x871ll6m","date":"2026-12-16","calcType":"barbell","unit":"kg","totalWeight":55,"baseWeight":20,"sideWeight":17.5}]}
+PASS  E2E：撤销最后一条日志 → 动作保留并进入未记录态（禁用“今日维持”，左侧提供“记录首次重量”；无趋势/提示/绿点、默认类型单位保留） — {"actionText":"记录首次重量今日维持今天已有记录（2026-12-16）修改今日记录撤销今日记录","unrecordedMaintainDisabled":true,"unrecordedMaintainText":"今日维持","stored":{"logs":0,"defaultCalcType":"barbell","defaultUnit":"kg"}}
+PASS  E2E：未记录态点击“记录首次重量”重录 15×2 kg → 1 次、今日已记录 — count=1 次
+PASS  E2E：详情“今日维持”快速双击 → 只新增 1 条（累计 4 条 / 4 次），提示出现，按钮切换为今日已记录 — {"logs":4,"todayLogs":1,"count":"4 次","hint":1}
+PASS  桌面 1440 宽：主体居中并锁定 440px — {"width":440,"left":500,"right":940,"innerWidth":1440}
+PASS  E2E：设置搁置阈值 45 天后保存 → 提示立即恢复（31 天前、4 次），Toast 反馈 — hint=true
+PASS  E2E：导入预览分别展示本地(1 动作/4 日志)与待导入(2 动作/3 日志)、阈值 5 次/45 天、主题深色，并提示覆盖不合并 — local=1, incoming=2/3
+PASS  E2E：取消导入后本地数据保持原值（ex_a 仍在、无 ex_imp_1） — ids=ex_a
+PASS  E2E：确认导入后本地被替换为 2 个导入动作、阈值 5/45、主题切为深色；导出时间不参与训练日期 — {"ids":["ex_imp_1","ex_imp_2"],"settings":{"maintainAlertThreshold":5,"inactivityThresholdDays":45},"theme":"dark","dark":true}
+PASS  软键盘模拟（视口高度压至 380）：聚焦输入框保持可见，录入抽屉内部可滚动，保存按钮可滚入可视区域（真实 iOS 软键盘仍为未验证） — {"inputVisible":true,"top":332,"bottom":380,"vh":380,"sheetBottom":380,"scrolled":true,"inViewport":true}
+PASS  E2E T17：在所属部位选择器内把已选“背”改名为“背部” → 部位、关联动作与当前筛选同步更新（ex_back 仍可找到） — {"renamed":{"parts":["胸","肩","背部","腹"],"ex":[["卧推","胸"],["引体向上","背部"]],"active":"背部"},"pillAfterRename":"背部","backId":"ex_1797384600000_uhm1eqs2"}
+PASS  E2E T17：尝试删除仍有关联动作的“背部” → 阻止并提示，原部位与动作保持 — error=「背部」下还有 1 个动作，请先移走或删除这些动作后再删除部位
+PASS  E2E T17：改名后刷新页面 → 筛选仍为“背部”且原动作仍可找到 — pill=背部
+PASS  E2E：补录旧日期展示“补录 YYYY-MM-DD”阶段变化；今天向末尾追加同重同单位 → 表单副本模拟提示“将记为一次维持”（默认日期为今天 2026-12-16） — maintSim=将记为一次维持：当前阶段 45 kg · 4 次（起始 2026-12-07，跨度 9 天）收起
+PASS  E2E A02/A03 界面联动：补录至 4 次且最近为今天 → 首页绿点与加重提示同时出现（维持 4 次 · 今天，跨度 9 天） — {"logs":4,"cardHint":"true","cardSummary":"维持 4 次 · 今天"}
+
+TOTAL 29, PASS 29, FAIL 0

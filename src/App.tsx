@@ -1,0 +1,667 @@
+import type { ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, MotionConfig } from 'framer-motion';
+import type { AppData, DerivedExercise, Settings, Theme, WorkoutLog } from './types';
+import {
+  DATA_KEY,
+  THEME_KEY,
+  applyImport,
+  browserStorage,
+  buildSnapshotFallback,
+  loadActivePartRaw,
+  loadData,
+  loadTheme,
+  saveActivePart,
+  saveTheme,
+  triggerDownload,
+  type NormalizedBackup,
+  type SnapshotFallback,
+  type SnapshotStorage,
+} from './utils/storage';
+import {
+  ALL_PARTS,
+  countLogs,
+  deleteExercise as deleteExercisePure,
+  deleteLog as deleteLogPure,
+  deriveExercise,
+  quickMaintain,
+  resolveActivePart,
+  updateSettings,
+} from './utils/workout';
+import { localToday, msUntilNextLocalMidnight } from './utils/date';
+import { applyThemeToDocument, prefersDarkScheme, subscribeStorageSync } from './utils/theme';
+import { HOME_HASH, exerciseHash, parseHash, type Route } from './utils/route';
+import { HomePage } from './pages/HomePage';
+import { DetailPage } from './pages/DetailPage';
+import { Sheet } from './components/Sheet';
+import { Toast, type ToastState } from './components/Toast';
+import { BackupPanel } from './components/BackupPanel';
+import { EditActionForm, LogForm, type LogCommitInfo, type PartChangeInfo } from './components/LogForm';
+import { CALC_TYPE_LABELS } from './utils/weight';
+
+type SheetState =
+  | { type: 'settings' }
+  | { type: 'create'; presetPart?: string }
+  | { type: 'update' }
+  | { type: 'edit-log'; logId: string }
+  | { type: 'edit-action' }
+  | null;
+
+const storage: SnapshotStorage = browserStorage();
+
+export default function App() {
+  const [boot] = useState(() => {
+    const loaded = loadData(storage);
+    const theme = loadTheme(storage, prefersDarkScheme());
+    const activePart = resolveActivePart(loadActivePartRaw(storage), loaded.data.bodyParts);
+    return { loaded, theme, activePart };
+  });
+
+  const [data, setData] = useState<AppData>(boot.loaded.data);
+  const [theme, setTheme] = useState<Theme>(boot.theme);
+  const [activePart, setActivePart] = useState<string>(boot.activePart);
+  const [today, setToday] = useState<string>(() => localToday());
+  const [route, setRoute] = useState<Route>(() => parseHash(window.location.hash));
+  const [sheet, setSheet] = useState<SheetState>(null);
+  const [sheetSeq, setSheetSeq] = useState(0);
+  const [storageIssue, setStorageIssue] = useState<string | null>(boot.loaded.error ?? null);
+  // 本地原始数据校验失败时启用写入保护：禁止任何持久化覆盖原值，直到导入恢复成功
+  const [storageCorrupted, setStorageCorrupted] = useState(boot.loaded.corrupted);
+  const [rawCorruptedData, setRawCorruptedData] = useState<string | null>(boot.loaded.rawText ?? null);
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const [lastFallback, setLastFallback] = useState<SnapshotFallback | null>(null);
+
+  const dataRef = useRef(data);
+  dataRef.current = data;
+  const storageCorruptedRef = useRef(storageCorrupted);
+  storageCorruptedRef.current = storageCorrupted;
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
+  const activePartRef = useRef(activePart);
+  activePartRef.current = activePart;
+  const todayRef = useRef(today);
+  todayRef.current = today;
+  const toastIdRef = useRef(0);
+
+  const notify = useCallback((message: string) => {
+    toastIdRef.current += 1;
+    setToast({ id: toastIdRef.current, message });
+  }, []);
+
+  const dismissToast = useCallback(() => setToast(null), []);
+
+  // 应用主题到 <html>
+  useEffect(() => {
+    applyThemeToDocument(theme);
+  }, [theme]);
+
+  // 跨午夜重算：应用打开时取本地今天；定时器在本地午夜触发并重新安排
+  const refreshToday = useCallback(() => {
+    const next = localToday();
+    if (next !== todayRef.current) {
+      todayRef.current = next;
+      setToday(next);
+    }
+    return next;
+  }, []);
+
+  useEffect(() => {
+    let timer: number | null = null;
+    const schedule = () => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        refreshToday();
+        schedule();
+      }, msUntilNextLocalMidnight(new Date()) + 40);
+    };
+    schedule();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') refreshToday();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onVisible);
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onVisible);
+    };
+  }, [refreshToday]);
+
+  // Hash 路由
+  useEffect(() => {
+    const onHash = () => setRoute(parseHash(window.location.hash));
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+
+  // 系统主题变化：仅在用户尚未手动选择（无有效本地偏好）时跟随
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = () => {
+      let stored: string | null = null;
+      try {
+        stored = storage.getItem(THEME_KEY);
+      } catch {
+        stored = null;
+      }
+      if (stored !== 'light' && stored !== 'dark') {
+        const next = loadTheme(storage, mq.matches);
+        applyThemeToDocument(next);
+        setTheme(next);
+      }
+    };
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
+
+  // 跨标签页同步
+  useEffect(() => {
+    return subscribeStorageSync((key) => {
+      if (key === DATA_KEY || key === null) {
+        const loaded = loadData(storage);
+        if (!loaded.corrupted) {
+          storageCorruptedRef.current = false;
+          setStorageCorrupted(false);
+          setRawCorruptedData(null);
+          setStorageIssue(null);
+          dataRef.current = loaded.data;
+          setData(loaded.data);
+          const part = resolveActivePart(activePartRef.current, loaded.data.bodyParts);
+          activePartRef.current = part;
+          setActivePart(part);
+          refreshToday();
+        } else {
+          storageCorruptedRef.current = true;
+          setStorageCorrupted(true);
+          setRawCorruptedData(loaded.rawText ?? null);
+          setStorageIssue(loaded.error ?? '本地训练数据校验失败，写入保护已启用');
+        }
+      }
+      if (key === THEME_KEY || key === null) {
+        const next = loadTheme(storage, prefersDarkScheme());
+        applyThemeToDocument(next);
+        themeRef.current = next;
+        setTheme(next);
+      }
+    });
+  }, [refreshToday]);
+
+  const derivedMap = useMemo(() => {
+    const map: Record<string, DerivedExercise> = {};
+    for (const exercise of data.exercises) {
+      map[exercise.id] = deriveExercise(exercise, today, data.settings);
+    }
+    return map;
+  }, [data, today]);
+
+  // 写入核心数据：只有持久化成功才更新内存状态（调用方决定是否提示成功）。
+  // 本地原始数据损坏时启用写入保护，任何写入都不会覆盖原值；仅成功导入或存储恢复正常后解除。
+  const persistData = useCallback(
+    (next: AppData): boolean => {
+      if (storageCorruptedRef.current) {
+        notify('本地原始数据校验异常，已启用写入保护：本次操作未保存，原始数据未被覆盖。请先导出原始数据或导入备份恢复');
+        return false;
+      }
+      try {
+        storage.setItem(DATA_KEY, JSON.stringify(next));
+      } catch {
+        return false;
+      }
+      dataRef.current = next;
+      setData(next);
+      return true;
+    },
+    [notify],
+  );
+
+  const navigate = useCallback((hash: string) => {
+    if (window.location.hash !== hash) window.location.hash = hash;
+    setRoute(parseHash(hash));
+  }, []);
+
+  const closeSheet = useCallback(() => setSheet(null), []);
+
+  const openSheet = useCallback((next: NonNullable<SheetState>) => {
+    setSheetSeq((n) => n + 1);
+    setSheet(next);
+  }, []);
+
+  const openSettings = useCallback(() => openSheet({ type: 'settings' }), [openSheet]);
+  const openCreate = useCallback(
+    (presetPart?: string) => openSheet({ type: 'create', presetPart }),
+    [openSheet],
+  );
+  const openExercise = useCallback(
+    (id: string) => {
+      refreshToday();
+      navigate(exerciseHash(id));
+    },
+    [navigate, refreshToday],
+  );
+
+  const goHome = useCallback(() => {
+    refreshToday();
+    navigate(HOME_HASH);
+  }, [navigate, refreshToday]);
+
+  // 主题切换：手动选择后写入本地偏好，优先于系统主题
+  const toggleTheme = useCallback(() => {
+    const next: Theme = themeRef.current === 'dark' ? 'light' : 'dark';
+    themeRef.current = next;
+    applyThemeToDocument(next);
+    setTheme(next);
+    if (!saveTheme(storage, next)) {
+      notify('主题已切换，但本地偏好保存失败');
+    }
+  }, [notify]);
+
+  // 筛选：保留原部位筛选状态，写入本地 active_part
+  const selectPart = useCallback((part: string) => {
+    const next = resolveActivePart(part, dataRef.current.bodyParts);
+    activePartRef.current = next;
+    setActivePart(next);
+    saveActivePart(storage, next);
+  }, []);
+
+  // 今日维持：提交时重新取本地今天；同步写入且仅在持久化成功后反馈成功
+  const handleMaintain = useCallback(async (): Promise<{ ok: boolean; message: string }> => {
+    const currentRoute = parseHash(window.location.hash);
+    if (currentRoute.name !== 'exercise') return { ok: false, message: '动作不存在' };
+    const todayNow = localToday();
+    if (todayNow !== todayRef.current) {
+      todayRef.current = todayNow;
+      setToday(todayNow);
+    }
+    const result = quickMaintain(dataRef.current, currentRoute.id, todayNow);
+    if (result.status === 'saved') {
+      if (!persistData(result.data)) {
+        return { ok: false, message: '保存失败：无法写入本地存储，本次维持未记录' };
+      }
+      notify(`已记录今日维持 · 累计 ${result.count} 次`);
+      return { ok: true, message: '已记录今日维持' };
+    }
+    if (result.status === 'already-recorded') {
+      // 可能来自另一次提交/另一标签页：以持久化数据为准刷新界面，不重复写入
+      const loaded = loadData(storage);
+      if (!loaded.corrupted) {
+        dataRef.current = loaded.data;
+        setData(loaded.data);
+      }
+      return { ok: false, message: '今天已经记录过该动作，未重复写入' };
+    }
+    if (result.status === 'no-logs') {
+      return { ok: false, message: '还没有可维持的记录，请先记录首次重量' };
+    }
+    return { ok: false, message: '动作不存在' };
+  }, [notify, persistData]);
+
+  const handleDeleteLog = useCallback(
+    async (log: WorkoutLog): Promise<{ ok: boolean; message: string }> => {
+      const currentRoute = parseHash(window.location.hash);
+      if (currentRoute.name !== 'exercise') return { ok: false, message: '动作不存在' };
+      const result = deleteLogPure(dataRef.current, currentRoute.id, log.id);
+      if (!result.ok) return { ok: false, message: result.error };
+      const exerciseAfter = result.data.exercises.find((ex) => ex.id === currentRoute.id);
+      if (!persistData(result.data)) {
+        return { ok: false, message: '删除失败：无法写入本地存储，记录未删除' };
+      }
+      notify(exerciseAfter && exerciseAfter.logs.length === 0 ? '已删除最后一条记录，动作已保留' : '记录已删除');
+      return { ok: true, message: '已删除' };
+    },
+    [notify, persistData],
+  );
+
+  const handleLogCommit = useCallback(
+    (nextData: AppData, info: LogCommitInfo): boolean => {
+      const todayNow = localToday();
+      if (todayNow !== todayRef.current) {
+        todayRef.current = todayNow;
+        setToday(todayNow);
+      }
+      if (!persistData(nextData)) return false;
+
+      const exercise = nextData.exercises.find((ex) => ex.id === info.exerciseId);
+      if (info.mode === 'create-exercise') {
+        const currentPart = activePartRef.current;
+        if (currentPart !== ALL_PARTS && currentPart !== info.bodyPart) {
+          activePartRef.current = info.bodyPart;
+          setActivePart(info.bodyPart);
+          saveActivePart(storage, info.bodyPart);
+        }
+        notify(`已添加动作「${exercise?.name ?? ''}」`);
+      } else if (exercise) {
+        const derived = deriveExercise(exercise, todayNow, nextData.settings);
+        const stage = derived.currentStage;
+        if (info.outcome === 'overwritten') {
+          notify(`已覆盖该日记录 · 当前 ${stage?.count ?? 0} 次`);
+        } else if (info.outcome === 'updated') {
+          notify(`记录已更新 · 当前 ${stage?.count ?? 0} 次`);
+        } else if (stage) {
+          notify(`已记录 · ${stage.totalWeight} ${stage.unit} · 累计 ${stage.count} 次`);
+        }
+      }
+      setSheet(null);
+      return true;
+    },
+    [notify, persistData],
+  );
+
+  const handlePartsChange = useCallback(
+    (nextData: AppData, change: PartChangeInfo): boolean => {
+      if (!persistData(nextData)) return false;
+      let nextActive = activePartRef.current;
+      if (change.type === 'rename' && nextActive === change.from && change.to) {
+        nextActive = change.to;
+      } else if (change.type === 'delete' && nextActive === change.from) {
+        nextActive = ALL_PARTS;
+      }
+      nextActive = resolveActivePart(nextActive, nextData.bodyParts);
+      if (nextActive !== activePartRef.current) {
+        activePartRef.current = nextActive;
+        setActivePart(nextActive);
+        saveActivePart(storage, nextActive);
+      }
+      if (sheet?.type === 'create' && sheet.presetPart && change.type === 'rename' && sheet.presetPart === change.from && change.to) {
+        setSheet({ type: 'create', presetPart: change.to });
+      }
+      return true;
+    },
+    [persistData, sheet],
+  );
+
+  const handleEditActionCommit = useCallback(
+    (nextData: AppData): boolean => {
+      if (!persistData(nextData)) return false;
+      notify('动作已更新');
+      setSheet(null);
+      return true;
+    },
+    [notify, persistData],
+  );
+
+  const handleDeleteExercise = useCallback(() => {
+    const currentRoute = parseHash(window.location.hash);
+    if (currentRoute.name !== 'exercise') return;
+    const target = dataRef.current.exercises.find((ex) => ex.id === currentRoute.id);
+    if (!target) return;
+    const result = deleteExercisePure(dataRef.current, target.id);
+    if (!result.ok) {
+      notify(result.error);
+      return;
+    }
+    if (!persistData(result.data)) {
+      notify('删除失败：无法写入本地存储，动作未删除');
+      return;
+    }
+    const nextActive = resolveActivePart(activePartRef.current, result.data.bodyParts);
+    if (nextActive !== activePartRef.current) {
+      activePartRef.current = nextActive;
+      setActivePart(nextActive);
+      saveActivePart(storage, nextActive);
+    }
+    notify(`已删除动作「${target.name}」及其 ${target.logs.length} 条日志`);
+    // 返回原筛选页：保留当前 activePart
+    navigate(HOME_HASH);
+  }, [navigate, notify, persistData]);
+
+  const handleSaveSettings = useCallback(
+    (settings: Settings): boolean => {
+      let next: AppData;
+      try {
+        next = updateSettings(dataRef.current, settings);
+      } catch {
+        return false;
+      }
+      if (!persistData(next)) return false;
+      refreshToday();
+      return true;
+    },
+    [persistData, refreshToday],
+  );
+
+  const handleApplyImport = useCallback(
+    (backup: NormalizedBackup): { ok: boolean; error?: string; fallback?: SnapshotFallback } => {
+      const outcome = applyImport(storage, backup, {
+        currentTheme: themeRef.current,
+        currentActivePart: activePartRef.current,
+        now: new Date(),
+        onSnapshot: (snapshot) => {
+          // 在写入前就保留可导出的旧快照兜底
+          setLastFallback(buildSnapshotFallback(snapshot, new Date()));
+        },
+      });
+      if (outcome.ok) {
+        dataRef.current = outcome.data;
+        setData(outcome.data);
+        themeRef.current = outcome.theme;
+        applyThemeToDocument(outcome.theme);
+        setTheme(outcome.theme);
+        activePartRef.current = outcome.activePart;
+        setActivePart(outcome.activePart);
+        refreshToday();
+        setStorageIssue(null);
+        storageCorruptedRef.current = false;
+        setStorageCorrupted(false);
+        setRawCorruptedData(null);
+        setLastFallback(null);
+        return { ok: true };
+      }
+      if (outcome.rolledBack) {
+        // 以回滚后的存储为准恢复内存状态
+        const loaded = loadData(storage);
+        const restoredTheme = loadTheme(storage, prefersDarkScheme());
+        if (!loaded.corrupted) {
+          dataRef.current = loaded.data;
+          setData(loaded.data);
+          themeRef.current = restoredTheme;
+          applyThemeToDocument(restoredTheme);
+          setTheme(restoredTheme);
+          const restoredPart = resolveActivePart(loadActivePartRaw(storage), loaded.data.bodyParts);
+          activePartRef.current = restoredPart;
+          setActivePart(restoredPart);
+        }
+      }
+      return { ok: false, error: outcome.error, fallback: outcome.fallback };
+    },
+    [refreshToday],
+  );
+
+  const handleExportFallback = useCallback(
+    (fallback: SnapshotFallback) => {
+      triggerDownload(fallback.fileName, fallback.content);
+      notify('旧快照已导出');
+    },
+    [notify],
+  );
+
+  const handleExportLastFallback = useCallback(() => {
+    if (lastFallback) {
+      triggerDownload(lastFallback.fileName, lastFallback.content);
+      notify('旧快照已导出');
+    }
+  }, [lastFallback, notify]);
+
+  // 损坏本地原始数据兜底导出：输出 localStorage 中原始字符串，便于修复或人工排查
+  const handleExportRawData = useCallback(() => {
+    if (rawCorruptedData === null) return;
+    const now = new Date();
+    const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}-${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}`;
+    const payload = {
+      version: 1,
+      kind: 'iron-memo-corrupted-local-data',
+      exportedAt: now.toISOString(),
+      note: '本地训练数据校验失败时的原始字符串（未经修改），导出后将原始 JSON 保存或发送给排查者',
+      raw: rawCorruptedData,
+    };
+    triggerDownload(`fitness-log-corrupted-${stamp}.json`, `${JSON.stringify(payload, null, 2)}\n`);
+    notify('原始本地数据已导出');
+  }, [notify, rawCorruptedData]);
+
+  const currentExercise =
+    route.name === 'exercise' ? data.exercises.find((ex) => ex.id === route.id) ?? null : null;
+  const currentDerived = currentExercise ? derivedMap[currentExercise.id] ?? null : null;
+
+  // 抽屉内容
+  let sheetTitle = '';
+  let sheetContent: ReactNode = null;
+  if (sheet?.type === 'settings') {
+    sheetTitle = '设置与备份';
+    sheetContent = (
+      <BackupPanel
+        data={data}
+        theme={theme}
+        getToday={() => localToday()}
+        onSaveSettings={handleSaveSettings}
+        onApplyImport={handleApplyImport}
+        onExportFallback={handleExportFallback}
+        onNotify={notify}
+      />
+    );
+  } else if (sheet?.type === 'create') {
+    sheetTitle = '添加动作';
+    const preset = sheet.presetPart && data.bodyParts.includes(sheet.presetPart) ? sheet.presetPart : undefined;
+    const initialPart = preset ?? (activePart !== ALL_PARTS ? activePart : data.bodyParts[0] ?? '');
+    sheetContent = (
+      <LogForm
+        key={`create-${sheetSeq}`}
+        data={data}
+        mode="create-exercise"
+        exerciseId={null}
+        logId={null}
+        initial={{ bodyPart: initialPart, calcType: 'machine', unit: 'kg', date: localToday() }}
+        getToday={() => localToday()}
+        onCommit={handleLogCommit}
+        onPartsChange={handlePartsChange}
+        onDone={() => undefined}
+      />
+    );
+  } else if (sheet?.type === 'update' && currentExercise) {
+    sheetTitle = currentExercise.logs.length === 0 ? '记录首次重量' : '更新重量';
+    sheetContent = (
+      <LogForm
+        key={`update-${sheetSeq}-${currentExercise.id}`}
+        data={data}
+        mode="update-weight"
+        exerciseId={currentExercise.id}
+        logId={null}
+        getToday={() => localToday()}
+        onCommit={handleLogCommit}
+        onDone={() => undefined}
+      />
+    );
+  } else if (sheet?.type === 'edit-log' && currentExercise) {
+    const editingLog = currentExercise.logs.find((log) => log.id === sheet.logId) ?? null;
+    sheetTitle = '编辑训练记录';
+    sheetContent = editingLog ? (
+      <LogForm
+        key={`edit-log-${sheetSeq}-${editingLog.id}`}
+        data={data}
+        mode="edit-log"
+        exerciseId={currentExercise.id}
+        logId={editingLog.id}
+        getToday={() => localToday()}
+        onCommit={handleLogCommit}
+        onDone={() => undefined}
+      />
+    ) : (
+      <p className="text-secondary py-4 text-[13px]">这条记录已不存在。</p>
+    );
+  } else if (sheet?.type === 'edit-action' && currentExercise) {
+    sheetTitle = '编辑动作';
+    sheetContent = (
+      <EditActionForm
+        key={`edit-action-${sheetSeq}-${currentExercise.id}`}
+        data={data}
+        exercise={currentExercise}
+        onCommit={handleEditActionCommit}
+        onDone={() => undefined}
+      />
+    );
+  }
+
+  return (
+    <MotionConfig reducedMotion="user">
+      <div className="bg-app text-primary min-h-[100dvh] transition-colors duration-200" data-testid="app-root" data-theme={theme}>
+        <AnimatePresence mode="wait" initial={false}>
+          {route.name === 'home' ? (
+            <HomePage
+              key="home"
+              data={data}
+              derivedMap={derivedMap}
+              activePart={activePart}
+              theme={theme}
+              storageIssue={storageIssue}
+              storageCorrupted={storageCorrupted}
+              canExportRaw={rawCorruptedData !== null}
+              onExportRawData={handleExportRawData}
+              onDismissStorageIssue={() => {
+                if (!storageCorruptedRef.current) setStorageIssue(null);
+              }}
+              onSelectPart={selectPart}
+              onToggleTheme={toggleTheme}
+              onOpenSettings={openSettings}
+              onOpenCreate={openCreate}
+              onOpenExercise={openExercise}
+            />
+          ) : (
+            <DetailPage
+              key={`detail-${route.id}`}
+              exercise={currentExercise}
+              derived={currentDerived}
+              today={today}
+              onBack={goHome}
+              onEditAction={() => openSheet({ type: 'edit-action' })}
+              onDeleteAction={handleDeleteExercise}
+              onMaintain={handleMaintain}
+              onOpenUpdate={() => openSheet({ type: 'update' })}
+              onEditLog={(log) => openSheet({ type: 'edit-log', logId: log.id })}
+              onDeleteLog={handleDeleteLog}
+            />
+          )}
+        </AnimatePresence>
+
+        {sheet ? (
+          <Sheet
+            key={`sheet-${sheetSeq}`}
+            open
+            title={sheetTitle}
+            onClose={closeSheet}
+          >
+            {sheetContent}
+          </Sheet>
+        ) : null}
+
+        <Toast toast={toast} onDismiss={dismissToast} />
+
+        {lastFallback && sheet?.type === 'settings' ? (
+          <div className="pointer-events-none fixed inset-x-0 bottom-3 z-[70] flex justify-center px-4">
+            <button
+              type="button"
+              onClick={handleExportLastFallback}
+              className="btn-secondary pointer-events-auto h-8 rounded-full px-3 text-[11px] font-medium"
+            >
+              导出上次导入前的旧快照
+            </button>
+          </div>
+        ) : null}
+
+        {/* 供测试/调试读取最近快照，不在界面显示 */}
+        <span hidden data-testid="derived-summary">
+          {Object.entries(derivedMap)
+            .map(
+              ([id, d]) =>
+                `${id}:${d.currentStage?.count ?? 0}:${d.showHint ? 'hint' : 'nohint'}:${d.trainedToday ? 'today' : 'notoday'}`,
+            )
+            .join('|')}
+        </span>
+        <span hidden data-testid="log-count">
+          {countLogs(data)}
+        </span>
+        <span hidden data-testid="calc-type-count">
+          {Object.values(CALC_TYPE_LABELS).length}
+        </span>
+      </div>
+    </MotionConfig>
+  );
+}
