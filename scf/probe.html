@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Iron Memo · SCF 跨站 Cookie 与 SMTP 探针</title>
+    <style>
+      body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; max-width: 520px; margin: 24px auto; padding: 0 16px; line-height: 1.5; color: #1f2937; }
+      h1 { font-size: 1.2rem; margin-bottom: 8px; }
+      .hint { font-size: 0.85rem; color: #4b5563; background: #f3f4f6; padding: 10px 12px; border-radius: 8px; }
+      label { display: block; font-size: 0.85rem; font-weight: 600; margin-top: 12px; }
+      input { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid #d1d5db; border-radius: 6px; margin-top: 4px; font-size: 0.95rem; }
+      .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+      button { padding: 8px 12px; border: 1px solid #111827; background: #111827; color: #fff; border-radius: 6px; font-size: 0.9rem; cursor: pointer; }
+      button.secondary { background: #fff; color: #111827; }
+      pre { background: #111827; color: #e5e7eb; padding: 12px; border-radius: 8px; overflow-x: auto; font-size: 0.8rem; min-height: 120px; white-space: pre-wrap; word-break: break-word; }
+    </style>
+  </head>
+  <body>
+    <h1>Iron Memo · SCF 跨站 Cookie 与 SMTP 探针</h1>
+    <p class="hint">
+      用途：在正式接入 UI 前，先在 <strong>iOS Safari / 安卓 Chrome / Windows / 微信内置浏览器</strong> 验证跨站
+      <code>HttpOnly; Secure; SameSite=None; Partitioned</code> Cookie 能否在关闭重开后保留，并实测 QQ SMTP 465 发信耗时。
+      <strong>不会读写你的真实训练数据。</strong>
+    </p>
+
+    <label for="api">SCF 函数 URL（不要带末尾斜杠）</label>
+    <input id="api" type="url" placeholder="https://125xxxxxxx-xxxx.ap-shanghai.tencentscf.com" />
+
+    <div class="row">
+      <button id="btnCheck">1. 检查 CORS 与 Cookie</button>
+      <button id="btnSet" class="secondary">2. 写入测试 Cookie</button>
+      <button id="btnClear" class="secondary">清除测试 Cookie</button>
+    </div>
+
+    <label for="email">可选：测试 QQ 邮箱验证码登录（需先配好后端环境变量）</label>
+    <input id="email" type="email" placeholder="your-test@qq.com" />
+    <div class="row">
+      <button id="btnSendOtp" class="secondary">3. 发送验证码并测耗时</button>
+    </div>
+
+    <label for="otp">收到的 6 位验证码</label>
+    <input id="otp" inputmode="numeric" maxlength="6" placeholder="123456" />
+    <div class="row">
+      <button id="btnVerifyOtp" class="secondary">4. 验证登录</button>
+      <button id="btnSession" class="secondary">5. 检查登录会话</button>
+      <button id="btnLogout" class="secondary">退出</button>
+    </div>
+
+    <label>运行日志（可截图排查）</label>
+    <pre id="out">准备就绪。当前来源：...</pre>
+
+    <script>
+      const out = document.getElementById('out');
+      const apiInput = document.getElementById('api');
+      const emailInput = document.getElementById('email');
+      const otpInput = document.getElementById('otp');
+      let csrfToken = '';
+
+      out.textContent = JSON.stringify({
+        origin: window.location.origin,
+        userAgent: navigator.userAgent,
+        note: '先点「2. 写入测试 Cookie」→ 彻底关闭浏览器/微信页面 → 重新打开并点「1. 检查 CORS 与 Cookie」'
+      }, null, 2);
+
+      const savedApi = localStorage.getItem('iron_memo_probe_api');
+      if (savedApi) apiInput.value = savedApi;
+
+      function base() {
+        const val = apiInput.value.trim().replace(/\/+$/, '');
+        if (!val) throw new Error('请先填写函数 URL');
+        localStorage.setItem('iron_memo_probe_api', val);
+        return val;
+      }
+
+      async function call(path, options = {}) {
+        const start = performance.now();
+        try {
+          const headers = { ...(options.headers || {}) };
+          if (options.body) headers['Content-Type'] = 'application/json';
+          if (options.csrf && csrfToken) headers['X-CSRF-Token'] = csrfToken;
+          const res = await fetch(`${base()}${path}`, {
+            method: options.method || 'GET',
+            credentials: 'include',
+            headers,
+            body: options.body ? JSON.stringify(options.body) : undefined,
+          });
+          const elapsedMs = Math.round(performance.now() - start);
+          const text = await res.text();
+          let body;
+          try { body = JSON.parse(text); } catch { body = text; }
+          if (body && body.csrfToken) csrfToken = body.csrfToken;
+          out.textContent = JSON.stringify({ path, status: res.status, elapsedMs, body }, null, 2);
+        } catch (err) {
+          const elapsedMs = Math.round(performance.now() - start);
+          out.textContent = JSON.stringify({ path, elapsedMs, error: String(err) }, null, 2);
+        }
+      }
+
+      document.getElementById('btnCheck').onclick = () => call('/v1/probe');
+      document.getElementById('btnSet').onclick = () => call('/v1/probe/cookie', { method: 'POST' });
+      document.getElementById('btnClear').onclick = () => call('/v1/probe/cookie?clear=1', { method: 'POST' });
+      document.getElementById('btnSendOtp').onclick = () =>
+        call('/v1/auth/request-code', { method: 'POST', body: { email: emailInput.value.trim() } });
+      document.getElementById('btnVerifyOtp').onclick = () =>
+        call('/v1/auth/verify-code', { method: 'POST', body: { email: emailInput.value.trim(), code: otpInput.value.trim() } });
+      document.getElementById('btnSession').onclick = () => call('/v1/auth/session');
+      document.getElementById('btnLogout').onclick = () => call('/v1/auth/logout', { method: 'POST', csrf: true });
+    </script>
+  </body>
+</html>

@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Check, Download, FileJson, RefreshCw, Trash2, Upload } from 'lucide-react';
 import type { AppData, Settings, Theme } from '../types';
+import type { CloudBackupController } from '../hooks/useCloudBackup';
+import { CloudBackupSection } from './CloudBackupSection';
 import {
   backupFileName,
   countBackup,
@@ -26,13 +28,17 @@ interface BackupPanelProps {
   /** 保存设置：持久化成功返回 true */
   onSaveSettings: (settings: Settings) => boolean;
   /** 确认导入：由 App 负责快照、写入、回滚与重算；返回结果供界面展示 */
-  onApplyImport: (backup: NormalizedBackup) => {
+  onApplyImport: (
+    backup: NormalizedBackup,
+    cloudSource?: { version: string; createdAt: string } | null,
+  ) => {
     ok: boolean;
     error?: string;
     fallback?: SnapshotFallback;
   };
   onExportFallback: (fallback: SnapshotFallback) => void;
   onNotify: (message: string) => void;
+  cloud?: CloudBackupController;
 }
 
 type PendingImport =
@@ -54,11 +60,13 @@ export function BackupPanel({
   onApplyImport,
   onExportFallback,
   onNotify,
+  cloud,
 }: BackupPanelProps) {
   const [maintainText, setMaintainText] = useState(String(data.settings.maintainAlertThreshold));
   const [inactiveText, setInactiveText] = useState(String(data.settings.inactivityThresholdDays));
   const [settingsError, setSettingsError] = useState('');
   const [pending, setPending] = useState<PendingImport | null>(null);
+  const [pendingCloudMeta, setPendingCloudMeta] = useState<{ version: string; createdAt: string } | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [importError, setImportError] = useState('');
@@ -128,6 +136,7 @@ export function BackupPanel({
     setRollbackInfo(null);
     setImportedSummary('');
     setConfirmOpen(false);
+    setPendingCloudMeta(null);
     let text = '';
     try {
       text = await file.text();
@@ -145,6 +154,26 @@ export function BackupPanel({
       setPending({ kind: 'valid', preview: result.preview });
     } else {
       setPending({ kind: 'invalid', fileName: file.name, errors: result.errors });
+    }
+  }
+
+  function handleCloudPreview(
+    fileName: string,
+    bodyText: string,
+    cloudMeta: { version: string; createdAt: string },
+  ) {
+    setImportError('');
+    setRollbackInfo(null);
+    setImportedSummary('');
+    setConfirmOpen(false);
+    setPendingCloudMeta(cloudMeta);
+    const today = getToday();
+    const result = prepareImport(bodyText, data, { today, fileName });
+    if (result.ok) {
+      setPending({ kind: 'valid', preview: result.preview });
+      onNotify(`已载入云端版本 ${cloudMeta.version}，请在下方核对并确认`);
+    } else {
+      setPending({ kind: 'invalid', fileName, errors: result.errors });
     }
   }
 
@@ -173,10 +202,11 @@ export function BackupPanel({
         setPending({ kind: 'invalid', fileName: pending.preview.fileName, errors: recheck.errors });
         return;
       }
-      const outcome = onApplyImport(pending.preview.backup);
+      const outcome = onApplyImport(pending.preview.backup, pendingCloudMeta);
       setConfirmOpen(false);
       if (outcome.ok) {
         setPending(null);
+        setPendingCloudMeta(null);
         setRollbackInfo(null);
         const counts = countBackup(pending.preview.backup);
         setImportedSummary(`导入成功：已恢复 ${counts.exerciseCount} 个动作、${counts.logCount} 条记录`);
@@ -199,6 +229,7 @@ export function BackupPanel({
 
   function resetImportState() {
     setPending(null);
+    setPendingCloudMeta(null);
     setImportError('');
     setRollbackInfo(null);
     setConfirmOpen(false);
@@ -263,6 +294,18 @@ export function BackupPanel({
           保存设置并重算提示
         </button>
       </section>
+
+      {cloud ? (
+        <>
+          <div className="border-subtle border-t" />
+          <CloudBackupSection
+            cloud={cloud}
+            data={data}
+            onPreviewCloudFile={handleCloudPreview}
+            onExportLocalNow={handleExport}
+          />
+        </>
+      ) : null}
 
       <div className="border-subtle border-t" />
 
@@ -434,6 +477,11 @@ export function BackupPanel({
                 {pending.preview.warnings.map((warning) => (
                   <li key={warning}>{warning}</li>
                 ))}
+                {cloud?.hasUnbackedChanges ? (
+                  <li className="text-danger font-medium">
+                    提醒：当前仍有未同步到云端的修改，覆盖前建议先导出本机 JSON。
+                  </li>
+                ) : null}
               </ul>
             ) : null}
             <button

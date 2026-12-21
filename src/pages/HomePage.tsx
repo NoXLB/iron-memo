@@ -1,6 +1,7 @@
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { ArrowUpDown, Dumbbell, Moon, Plus, Sun } from 'lucide-react';
+import { AlertTriangle, ArrowUpDown, Cloud, Dumbbell, Moon, Plus, Sun } from 'lucide-react';
 import type { AppData, DerivedExercise, Theme } from '../types';
+import type { CloudStatusBadge } from '../hooks/useCloudBackup';
 import { ALL_PARTS, filterExercises } from '../utils/workout';
 import { formatWeightMilli, formulaCompact } from '../utils/weight';
 import { ExerciseCard } from '../components/ExerciseCard';
@@ -21,6 +22,7 @@ interface HomePageProps {
   onOpenSettings: () => void;
   onOpenCreate: (part?: string) => void;
   onOpenExercise: (id: string) => void;
+  cloudStatus?: CloudStatusBadge;
 }
 
 /**
@@ -42,6 +44,7 @@ export function HomePage({
   onOpenSettings,
   onOpenCreate,
   onOpenExercise,
+  cloudStatus,
 }: HomePageProps) {
   const reduce = useReducedMotion();
   const visible = filterExercises(data.exercises, activePart);
@@ -133,6 +136,32 @@ export function HomePage({
             })}
           </nav>
         </header>
+
+        {cloudStatus && cloudStatus.kind !== 'off' ? (
+          <div className="px-3.5 pt-2">
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              data-testid="cloud-status-banner"
+              data-status={cloudStatus.kind}
+              className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-left text-[11px] font-medium transition-colors ${
+                cloudStatus.urgent
+                  ? 'bg-danger-soft text-danger'
+                  : 'bg-subtle text-secondary'
+              }`}
+            >
+              <span className="flex min-w-0 items-center gap-1.5 truncate">
+                {cloudStatus.urgent ? (
+                  <AlertTriangle size={13} strokeWidth={1.9} className="shrink-0" aria-hidden="true" />
+                ) : (
+                  <Cloud size={13} strokeWidth={1.8} className="shrink-0" aria-hidden="true" />
+                )}
+                <span className="truncate">{cloudStatus.label}</span>
+              </span>
+              <span className="shrink-0 underline-offset-2 opacity-80">查看</span>
+            </button>
+          </div>
+        ) : null}
 
         {storageIssue ? (
           <div

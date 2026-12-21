@@ -9,3 +9,4 @@ coverage
 fitness-log-*.json
 docs/test-run-log.txt
 docs/vitest-results.json
+scf-bundle.zip

@@ -38,6 +38,7 @@ import { Toast, type ToastState } from './components/Toast';
 import { BackupPanel } from './components/BackupPanel';
 import { EditActionForm, LogForm, type LogCommitInfo, type PartChangeInfo } from './components/LogForm';
 import { CALC_TYPE_LABELS } from './utils/weight';
+import { useCloudBackup } from './hooks/useCloudBackup';
 
 type SheetState =
   | { type: 'settings' }
@@ -89,6 +90,15 @@ export default function App() {
   }, []);
 
   const dismissToast = useCallback(() => setToast(null), []);
+
+  const cloud = useCloudBackup({
+    data,
+    theme,
+    storageCorrupted,
+    onNotify: notify,
+  });
+  const cloudRef = useRef(cloud);
+  cloudRef.current = cloud;
 
   // 应用主题到 <html>
   useEffect(() => {
@@ -210,6 +220,7 @@ export default function App() {
       }
       dataRef.current = next;
       setData(next);
+      void cloudRef.current.notifyLocalSaved(next, themeRef.current);
       return true;
     },
     [notify],
@@ -253,6 +264,8 @@ export default function App() {
     setTheme(next);
     if (!saveTheme(storage, next)) {
       notify('主题已切换，但本地偏好保存失败');
+    } else {
+      void cloudRef.current.notifyLocalSaved(dataRef.current, next);
     }
   }, [notify]);
 
@@ -306,7 +319,13 @@ export default function App() {
       if (!persistData(result.data)) {
         return { ok: false, message: '删除失败：无法写入本地存储，记录未删除' };
       }
-      notify(exerciseAfter && exerciseAfter.logs.length === 0 ? '已删除最后一条记录，动作已保留' : '记录已删除');
+      notify(
+        exerciseAfter && exerciseAfter.logs.length === 0
+          ? '已删除最后一条记录，动作已保留'
+          : cloudRef.current.hasUnbackedChanges
+            ? '记录已删除（提醒：有未备份修改，重要操作前建议先导出 JSON）'
+            : '记录已删除',
+      );
       return { ok: true, message: '已删除' };
     },
     [notify, persistData],
@@ -400,7 +419,11 @@ export default function App() {
       setActivePart(nextActive);
       saveActivePart(storage, nextActive);
     }
-    notify(`已删除动作「${target.name}」及其 ${target.logs.length} 条日志`);
+    notify(
+      cloudRef.current.hasUnbackedChanges
+        ? `已删除动作「${target.name}」及其 ${target.logs.length} 条日志（提醒：有未备份修改，建议必要时导出 JSON）`
+        : `已删除动作「${target.name}」及其 ${target.logs.length} 条日志`,
+    );
     // 返回原筛选页：保留当前 activePart
     navigate(HOME_HASH);
   }, [navigate, notify, persistData]);
@@ -421,7 +444,10 @@ export default function App() {
   );
 
   const handleApplyImport = useCallback(
-    (backup: NormalizedBackup): { ok: boolean; error?: string; fallback?: SnapshotFallback } => {
+    (
+      backup: NormalizedBackup,
+      cloudSource?: { version: string; createdAt: string } | null,
+    ): { ok: boolean; error?: string; fallback?: SnapshotFallback } => {
       const outcome = applyImport(storage, backup, {
         currentTheme: themeRef.current,
         currentActivePart: activePartRef.current,
@@ -445,6 +471,16 @@ export default function App() {
         setStorageCorrupted(false);
         setRawCorruptedData(null);
         setLastFallback(null);
+        if (cloudSource) {
+          void cloudRef.current.notifyRestoredFromCloud(
+            cloudSource.version,
+            cloudSource.createdAt,
+            outcome.data,
+            outcome.theme,
+          );
+        } else {
+          void cloudRef.current.notifyLocalSaved(outcome.data, outcome.theme);
+        }
         return { ok: true };
       }
       if (outcome.rolledBack) {
@@ -516,6 +552,7 @@ export default function App() {
         onApplyImport={handleApplyImport}
         onExportFallback={handleExportFallback}
         onNotify={notify}
+        cloud={cloud}
       />
     );
   } else if (sheet?.type === 'create') {
@@ -603,6 +640,7 @@ export default function App() {
               onOpenSettings={openSettings}
               onOpenCreate={openCreate}
               onOpenExercise={openExercise}
+              cloudStatus={cloud.statusBadge}
             />
           ) : (
             <DetailPage

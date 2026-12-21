@@ -1,0 +1,15 @@
+{
+  "name": "iron-memo-scf-backup",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Iron Memo personal backup backend for Tencent Cloud SCF (Event Function URL) + private COS",
+  "type": "commonjs",
+  "main": "index.js",
+  "engines": {
+    "node": ">=18.15.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "dev": "node dev-server.js"
+  }
+}
