@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, MotionConfig } from 'framer-motion';
-import type { AppData, DerivedExercise, Settings, Theme, WorkoutLog } from './types';
+import type { AppData, DerivedExercise, SetEntry, Settings, Theme, WorkoutLog } from './types';
 import {
   DATA_KEY,
   THEME_KEY,
@@ -19,22 +19,24 @@ import {
   type SnapshotStorage,
 } from './utils/storage';
 import {
-  ALL_PARTS,
+  OVERVIEW_TAB,
+  appendSetsToDay,
   countLogs,
   deleteExercise as deleteExercisePure,
   deleteLog as deleteLogPure,
+  deleteSetEntries as deleteSetEntriesPure,
   deriveExercise,
-  quickMaintain,
   resolveActivePart,
   updateSettings,
 } from './utils/workout';
+import { deriveTrainingOverview } from './utils/status';
 import { localToday, msUntilNextLocalMidnight } from './utils/date';
 import { applyThemeToDocument, prefersDarkScheme, subscribeStorageSync } from './utils/theme';
 import { HOME_HASH, exerciseHash, parseHash, type Route } from './utils/route';
 import { HomePage } from './pages/HomePage';
-import { DetailPage } from './pages/DetailPage';
+import { DetailPage, type QuickLogSetDraft } from './pages/DetailPage';
 import { Sheet } from './components/Sheet';
-import { Toast, type ToastState } from './components/Toast';
+import { Toast, type ToastAction, type ToastState } from './components/Toast';
 import { BackupPanel } from './components/BackupPanel';
 import { EditActionForm, LogForm, type LogCommitInfo, type PartChangeInfo } from './components/LogForm';
 import { CALC_TYPE_LABELS } from './utils/weight';
@@ -45,6 +47,7 @@ type SheetState =
   | { type: 'create'; presetPart?: string }
   | { type: 'update' }
   | { type: 'edit-log'; logId: string }
+  | { type: 'edit-entry'; logId: string; entryId: string; setNumber: number }
   | { type: 'edit-action' }
   | null;
 
@@ -54,7 +57,11 @@ export default function App() {
   const [boot] = useState(() => {
     const loaded = loadData(storage);
     const theme = loadTheme(storage, prefersDarkScheme());
-    const activePart = resolveActivePart(loadActivePartRaw(storage), loaded.data.bodyParts);
+    const initialRoute = parseHash(window.location.hash);
+    const activePart =
+      initialRoute.name === 'exercise'
+        ? resolveActivePart(loadActivePartRaw(storage), loaded.data.bodyParts)
+        : OVERVIEW_TAB;
     return { loaded, theme, activePart };
   });
 
@@ -84,9 +91,9 @@ export default function App() {
   todayRef.current = today;
   const toastIdRef = useRef(0);
 
-  const notify = useCallback((message: string) => {
+  const notify = useCallback((message: string, action?: ToastAction, durationMs?: number) => {
     toastIdRef.current += 1;
-    setToast({ id: toastIdRef.current, message });
+    setToast({ id: toastIdRef.current, message, action, durationMs });
   }, []);
 
   const dismissToast = useCallback(() => setToast(null), []);
@@ -205,6 +212,11 @@ export default function App() {
     return map;
   }, [data, today]);
 
+  const overview = useMemo(
+    () => deriveTrainingOverview(data, derivedMap, today),
+    [data, derivedMap, today],
+  );
+
   // 写入核心数据：只有持久化成功才更新内存状态（调用方决定是否提示成功）。
   // 本地原始数据损坏时启用写入保护，任何写入都不会覆盖原值；仅成功导入或存储恢复正常后解除。
   const persistData = useCallback(
@@ -277,37 +289,78 @@ export default function App() {
     saveActivePart(storage, next);
   }, []);
 
-  // 今日维持：提交时重新取本地今天；同步写入且仅在持久化成功后反馈成功
-  const handleMaintain = useCallback(async (): Promise<{ ok: boolean; message: string }> => {
-    const currentRoute = parseHash(window.location.hash);
-    if (currentRoute.name !== 'exercise') return { ok: false, message: '动作不存在' };
-    const todayNow = localToday();
-    if (todayNow !== todayRef.current) {
-      todayRef.current = todayNow;
-      setToday(todayNow);
-    }
-    const result = quickMaintain(dataRef.current, currentRoute.id, todayNow);
-    if (result.status === 'saved') {
+  // 撤销刚才新增的一批逐组记录（Toast 快捷撤销）
+  const handleUndoAddedEntries = useCallback(
+    (exerciseId: string, logId: string, entryIds: readonly string[]) => {
+      const res = deleteSetEntriesPure(dataRef.current, exerciseId, logId, entryIds);
+      if (!res.ok) {
+        notify(res.error);
+        return;
+      }
+      if (!persistData(res.data)) {
+        notify('撤销失败：无法写入本地存储');
+        return;
+      }
+      notify('已撤销刚才的记录');
+    },
+    [notify, persistData],
+  );
+
+  // 底部 3 体感按钮直记：支持批量组数与可选次数，写入后弹出带「撤销」的智能提示 Toast
+  const handleQuickLogSet = useCallback(
+    async (draft: QuickLogSetDraft): Promise<{ ok: boolean; message: string }> => {
+      const currentRoute = parseHash(window.location.hash);
+      if (currentRoute.name !== 'exercise') return { ok: false, message: '动作不存在' };
+      const todayNow = localToday();
+      if (todayNow !== todayRef.current) {
+        todayRef.current = todayNow;
+        setToday(todayNow);
+      }
+      const result = appendSetsToDay(dataRef.current, {
+        exerciseId: currentRoute.id,
+        date: todayNow,
+        calcType: draft.calcType,
+        unit: draft.unit,
+        values: draft.values,
+        feeling: draft.feeling,
+        reps: draft.reps,
+        count: draft.count,
+        today: todayNow,
+      });
+      if (result.status === 'error') {
+        return { ok: false, message: result.errors[0] ?? '保存失败' };
+      }
       if (!persistData(result.data)) {
-        return { ok: false, message: '保存失败：无法写入本地存储，本次维持未记录' };
+        return { ok: false, message: '保存失败：无法写入本地存储，本次未记录' };
       }
-      notify(`已记录今日维持 · 累计 ${result.count} 次`);
-      return { ok: true, message: '已记录今日维持' };
-    }
-    if (result.status === 'already-recorded') {
-      // 可能来自另一次提交/另一标签页：以持久化数据为准刷新界面，不重复写入
-      const loaded = loadData(storage);
-      if (!loaded.corrupted) {
-        dataRef.current = loaded.data;
-        setData(loaded.data);
+      notify(result.feedbackMessage, {
+        label: '撤销',
+        onClick: () => handleUndoAddedEntries(currentRoute.id, result.log.id, result.addedEntryIds),
+      });
+      return { ok: true, message: result.feedbackMessage };
+    },
+    [handleUndoAddedEntries, notify, persistData],
+  );
+
+  const handleDeleteEntry = useCallback(
+    async (log: WorkoutLog, entry: SetEntry): Promise<{ ok: boolean; message: string }> => {
+      const currentRoute = parseHash(window.location.hash);
+      if (currentRoute.name !== 'exercise') return { ok: false, message: '动作不存在' };
+      const result = deleteSetEntriesPure(dataRef.current, currentRoute.id, log.id, [entry.id]);
+      if (!result.ok) return { ok: false, message: result.error };
+      const exerciseAfter = result.data.exercises.find((ex) => ex.id === currentRoute.id);
+      if (!persistData(result.data)) {
+        return { ok: false, message: '删除失败：无法写入本地存储，记录未删除' };
       }
-      return { ok: false, message: '今天已经记录过该动作，未重复写入' };
-    }
-    if (result.status === 'no-logs') {
-      return { ok: false, message: '还没有可维持的记录，请先记录首次重量' };
-    }
-    return { ok: false, message: '动作不存在' };
-  }, [notify, persistData]);
+      notify(
+        result.removedLog && exerciseAfter && exerciseAfter.logs.length === 0
+          ? '已删除最后一条记录，动作已保留'
+          : '已删除该组记录',
+      );
+      return { ok: true, message: '已删除' };
+    },
+    [notify, persistData],
+  );
 
   const handleDeleteLog = useCallback(
     async (log: WorkoutLog): Promise<{ ok: boolean; message: string }> => {
@@ -343,19 +396,30 @@ export default function App() {
       const exercise = nextData.exercises.find((ex) => ex.id === info.exerciseId);
       if (info.mode === 'create-exercise') {
         const currentPart = activePartRef.current;
-        if (currentPart !== ALL_PARTS && currentPart !== info.bodyPart) {
+        if (currentPart !== OVERVIEW_TAB && currentPart !== info.bodyPart) {
           activePartRef.current = info.bodyPart;
           setActivePart(info.bodyPart);
           saveActivePart(storage, info.bodyPart);
         }
         notify(`已添加动作「${exercise?.name ?? ''}」`);
+      } else if (info.outcome === 'appended' && info.addedEntryIds && info.addedEntryIds.length > 0) {
+        const msg = info.feedbackMessage ?? '已追加今日记录';
+        const addedIds = info.addedEntryIds;
+        notify(msg, {
+          label: '撤销',
+          onClick: () => handleUndoAddedEntries(info.exerciseId, info.logId, addedIds),
+        });
       } else if (exercise) {
         const derived = deriveExercise(exercise, todayNow, nextData.settings);
         const stage = derived.currentStage;
         if (info.outcome === 'overwritten') {
           notify(`已覆盖该日记录 · 当前 ${stage?.count ?? 0} 次`);
         } else if (info.outcome === 'updated') {
-          notify(`记录已更新 · 当前 ${stage?.count ?? 0} 次`);
+          notify(
+            info.mode === 'edit-entry'
+              ? '该组记录已更新，主力重量已重算'
+              : `记录已更新 · 当前 ${stage?.count ?? 0} 次`,
+          );
         } else if (stage) {
           notify(`已记录 · ${stage.totalWeight} ${stage.unit} · 累计 ${stage.count} 次`);
         }
@@ -363,7 +427,7 @@ export default function App() {
       setSheet(null);
       return true;
     },
-    [notify, persistData],
+    [handleUndoAddedEntries, notify, persistData],
   );
 
   const handlePartsChange = useCallback(
@@ -373,7 +437,7 @@ export default function App() {
       if (change.type === 'rename' && nextActive === change.from && change.to) {
         nextActive = change.to;
       } else if (change.type === 'delete' && nextActive === change.from) {
-        nextActive = ALL_PARTS;
+        nextActive = OVERVIEW_TAB;
       }
       nextActive = resolveActivePart(nextActive, nextData.bodyParts);
       if (nextActive !== activePartRef.current) {
@@ -558,7 +622,7 @@ export default function App() {
   } else if (sheet?.type === 'create') {
     sheetTitle = '添加动作';
     const preset = sheet.presetPart && data.bodyParts.includes(sheet.presetPart) ? sheet.presetPart : undefined;
-    const initialPart = preset ?? (activePart !== ALL_PARTS ? activePart : data.bodyParts[0] ?? '');
+    const initialPart = preset ?? (activePart !== OVERVIEW_TAB ? activePart : data.bodyParts[0] ?? '');
     sheetContent = (
       <LogForm
         key={`create-${sheetSeq}`}
@@ -604,6 +668,25 @@ export default function App() {
     ) : (
       <p className="text-secondary py-4 text-[13px]">这条记录已不存在。</p>
     );
+  } else if (sheet?.type === 'edit-entry' && currentExercise) {
+    const editingLog = currentExercise.logs.find((log) => log.id === sheet.logId) ?? null;
+    const editingEntry = editingLog?.entries?.find((entry) => entry.id === sheet.entryId) ?? null;
+    sheetTitle = `编辑第 ${sheet.setNumber} 组`;
+    sheetContent = editingLog && editingEntry ? (
+      <LogForm
+        key={`edit-entry-${sheetSeq}-${editingEntry.id}`}
+        data={data}
+        mode="edit-entry"
+        exerciseId={currentExercise.id}
+        logId={editingLog.id}
+        entryId={editingEntry.id}
+        getToday={() => localToday()}
+        onCommit={handleLogCommit}
+        onDone={() => undefined}
+      />
+    ) : (
+      <p className="text-secondary py-4 text-[13px]">这条组记录已不存在。</p>
+    );
   } else if (sheet?.type === 'edit-action' && currentExercise) {
     sheetTitle = '编辑动作';
     sheetContent = (
@@ -626,6 +709,7 @@ export default function App() {
               key="home"
               data={data}
               derivedMap={derivedMap}
+              overview={overview}
               activePart={activePart}
               theme={theme}
               storageIssue={storageIssue}
@@ -651,10 +735,14 @@ export default function App() {
               onBack={goHome}
               onEditAction={() => openSheet({ type: 'edit-action' })}
               onDeleteAction={handleDeleteExercise}
-              onMaintain={handleMaintain}
+              onQuickLogSet={handleQuickLogSet}
               onOpenUpdate={() => openSheet({ type: 'update' })}
               onEditLog={(log) => openSheet({ type: 'edit-log', logId: log.id })}
+              onEditEntry={(log, entry, setNumber) =>
+                openSheet({ type: 'edit-entry', logId: log.id, entryId: entry.id, setNumber })
+              }
               onDeleteLog={handleDeleteLog}
+              onDeleteEntry={handleDeleteEntry}
             />
           )}
         </AnimatePresence>

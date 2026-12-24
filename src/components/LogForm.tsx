@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Check } from 'lucide-react';
-import type { AppData, CalcType, Exercise, WorkoutLog } from '../types';
+import { AlertTriangle } from 'lucide-react';
+import type { AppData, CalcType, EffortLevel, Exercise, SetEntry, WorkoutLog } from '../types';
 import {
   CALC_TYPES,
   CALC_TYPE_LABELS,
@@ -10,24 +10,30 @@ import {
   formulaCompact,
   formulaLong,
   normalizeUnit,
+  weightToMilli,
   type WeightStringValues,
 } from '../utils/weight';
 import {
+  EFFORT_LABELS,
+  EFFORT_LEVELS,
   addBodyPart,
+  appendSetsToDay,
   createExercise,
   deleteBodyPart,
+  deriveDaySummary,
   renameBodyPart,
   renameExercise,
   saveLog,
   simulateLogDraft,
   sortLogsAsc,
+  updateSetEntry,
   type SaveLogResult,
 } from '../utils/workout';
 import { validateTrainingDate } from '../utils/date';
 import { ConfirmDialog } from './Sheet';
 import { SegmentedControl } from './SegmentedControl';
 
-export type LogFormMode = 'create-exercise' | 'update-weight' | 'edit-log';
+export type LogFormMode = 'create-exercise' | 'update-weight' | 'edit-log' | 'edit-entry';
 
 export interface FormInitialValues {
   name?: string;
@@ -38,14 +44,19 @@ export interface FormInitialValues {
   baseWeight?: string;
   sideWeight?: string;
   date?: string;
+  feeling?: EffortLevel;
+  reps?: string;
+  setCount?: number;
 }
 
 export interface LogCommitInfo {
   mode: LogFormMode;
   exerciseId: string;
   logId: string;
-  outcome: 'created' | 'updated' | 'overwritten' | 'first';
+  outcome: 'created' | 'updated' | 'overwritten' | 'first' | 'appended';
   bodyPart: string;
+  addedEntryIds?: string[];
+  feedbackMessage?: string;
 }
 
 export interface PartChangeInfo {
@@ -61,8 +72,10 @@ interface LogFormProps {
   mode: LogFormMode;
   /** create 模式为 null */
   exerciseId: string | null;
-  /** edit-log 模式必填；其他模式为 null */
+  /** edit-log / edit-entry 模式必填；其他模式为 null */
   logId: string | null;
+  /** edit-entry 模式必填 */
+  entryId?: string | null;
   initial?: FormInitialValues;
   /** 提交时实时读取的本地今天 */
   getToday: () => string;
@@ -75,6 +88,13 @@ interface LogFormProps {
 }
 
 function logToFormValues(log: WorkoutLog): FormInitialValues {
+  const summaryFeeling = log.entries && log.entries.length > 0
+    ? deriveDaySummary(log).representative.feeling ?? undefined
+    : undefined;
+  const singleReps =
+    log.entries && log.entries.length === 1 && log.entries[0].reps !== undefined
+      ? String(log.entries[0].reps)
+      : '';
   const values: FormInitialValues = {
     calcType: log.calcType,
     unit: log.unit,
@@ -88,11 +108,13 @@ function logToFormValues(log: WorkoutLog): FormInitialValues {
       log.calcType !== 'machine' && log.sideWeight !== undefined
         ? formatWeightMilli(Math.round(log.sideWeight * 1000))
         : undefined,
+    feeling: summaryFeeling,
+    reps: singleReps,
   };
   return values;
 }
 
-function describeLogForConfirm(log: Pick<WorkoutLog, 'date' | 'calcType' | 'unit' | 'totalWeight' | 'baseWeight' | 'sideWeight'>): string {
+function describeLogForConfirm(log: WorkoutLog): string {
   const formula =
     log.calcType === 'machine'
       ? '固定器械'
@@ -101,9 +123,12 @@ function describeLogForConfirm(log: Pick<WorkoutLog, 'date' | 'calcType' | 'unit
             Math.round((log.sideWeight ?? 0) * 1000),
           )} × 2`
         : `单边 ${formatWeightMilli(Math.round((log.sideWeight ?? 0) * 1000))} × 2`;
+  const repFeeling =
+    log.entries && log.entries.length > 0 ? deriveDaySummary(log).representative.feeling : null;
+  const feelText = repFeeling ? ` · ${EFFORT_LABELS[repFeeling]}` : '';
   return `${log.date} · ${CALC_TYPE_LABELS[log.calcType]} · ${formula} · 总重 ${formatWeightMilli(
     Math.round(log.totalWeight * 1000),
-  )} ${log.unit}`;
+  )} ${log.unit}${feelText}`;
 }
 
 /**
@@ -113,11 +138,31 @@ function describeLogForConfirm(log: Pick<WorkoutLog, 'date' | 'calcType' | 'unit
  * - 历史记录改期冲突时阻止保存并提示；
  * - 提交期间防重复提交，只有持久化成功后才通知完成。
  */
+function entryToFormValues(entry: SetEntry, date: string): FormInitialValues {
+  return {
+    calcType: entry.calcType,
+    unit: entry.unit,
+    date,
+    weight: entry.calcType === 'machine' ? formatWeightMilli(weightToMilli(entry.totalWeight)) : undefined,
+    baseWeight:
+      entry.calcType === 'barbell' && entry.baseWeight !== undefined
+        ? formatWeightMilli(weightToMilli(entry.baseWeight))
+        : undefined,
+    sideWeight:
+      entry.calcType !== 'machine' && entry.sideWeight !== undefined
+        ? formatWeightMilli(weightToMilli(entry.sideWeight))
+        : undefined,
+    feeling: entry.feeling,
+    reps: entry.reps !== undefined ? String(entry.reps) : '',
+  };
+}
+
 export function LogForm({
   data,
   mode,
   exerciseId,
   logId,
+  entryId = null,
   initial,
   getToday,
   onCommit,
@@ -129,17 +174,33 @@ export function LogForm({
     ? data.exercises.find((ex) => ex.id === exerciseId)
     : undefined;
   const editingLog = exercise && logId ? exercise.logs.find((log) => log.id === logId) : undefined;
+  const editingEntry =
+    mode === 'edit-entry' && editingLog && entryId
+      ? editingLog.entries?.find((entry) => entry.id === entryId)
+      : undefined;
 
   const baseValues = useMemo<FormInitialValues>(() => {
     if (initial) return initial;
+    if (mode === 'edit-entry' && editingEntry && editingLog) {
+      return entryToFormValues(editingEntry, editingLog.date);
+    }
     if (mode === 'edit-log' && editingLog) return logToFormValues(editingLog);
     if (mode === 'update-weight' && exercise) {
       const sorted = sortLogsAsc(exercise.logs);
       const latest = sorted[sorted.length - 1];
-      if (latest) return { ...logToFormValues(latest), date: getToday() };
-      return { calcType: exercise.defaultCalcType, unit: exercise.defaultUnit };
+      if (latest) {
+        const lastEntry =
+          latest.entries && latest.entries.length > 0
+            ? latest.entries[latest.entries.length - 1]
+            : null;
+        if (lastEntry) {
+          return { ...entryToFormValues(lastEntry, getToday()), feeling: undefined, reps: '', setCount: 1 };
+        }
+        return { ...logToFormValues(latest), date: getToday(), setCount: 1 };
+      }
+      return { calcType: exercise.defaultCalcType, unit: exercise.defaultUnit, setCount: 1 };
     }
-    return { calcType: 'machine', unit: 'kg' };
+    return { calcType: 'machine', unit: 'kg', setCount: 1 };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -162,11 +223,17 @@ export function LogForm({
   const [baseWeight, setBaseWeight] = useState(baseValues.baseWeight ?? '');
   const [sideWeight, setSideWeight] = useState(baseValues.sideWeight ?? '');
   const [date, setDate] = useState(baseValues.date ?? getToday());
+  const isEditMode = mode === 'edit-log' || mode === 'edit-entry';
+  const initialFeeling: EffortLevel | undefined = isEditMode ? baseValues.feeling : undefined;
+  const [repsText, setRepsText] = useState<string>(baseValues.reps ?? '');
+  const [setCount, setSetCount] = useState<number>(baseValues.setCount ?? 1);
+  const [sameDayAction, setSameDayAction] = useState<'append' | 'overwrite'>('append');
   const [errors, setErrors] = useState<string[]>([]);
   const [simulationDismissed, setSimulationDismissed] = useState(false);
   const [pendingOverwrite, setPendingOverwrite] = useState<{
     existing: WorkoutLog;
     incoming: WorkoutLog;
+    feeling: EffortLevel;
   } | null>(null);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
@@ -185,20 +252,23 @@ export function LogForm({
 
   const unit = unitPreset === '__custom__' ? customUnit : unitPreset;
   const today = getToday();
+  const targetDayLog = exercise ? exercise.logs.find((log) => log.date === date) ?? null : null;
+  const isTodayAppendEligible = mode === 'update-weight' && date === today && targetDayLog !== null;
+  const willAppendToday = isTodayAppendEligible && sameDayAction === 'append';
 
   // 任何会影响模拟结果的输入变化后，重新展示之前被收起的模拟提示
   useEffect(() => {
     setSimulationDismissed(false);
-  }, [date, calcType, unitPreset, customUnit, weight, baseWeight, sideWeight]);
+  }, [date, calcType, unitPreset, customUnit, weight, baseWeight, sideWeight, setCount, sameDayAction]);
 
   const values: WeightStringValues = { weight, baseWeight, sideWeight };
 
   // 实时总重预览
   const preview = useMemo(() => buildLogFields(calcType, unit, values), [calcType, unit, weight, baseWeight, sideWeight]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // 副本模拟：只有在字段基本有效时才有意义
+  // 副本模拟：仅在非 edit-entry 且非同日追加模式下运行原有模拟
   const simulation = useMemo(() => {
-    if (mode === 'create-exercise' || !exerciseId) return null;
+    if (mode === 'create-exercise' || mode === 'edit-entry' || willAppendToday || !exerciseId) return null;
     if (!validateTrainingDate(date, today).ok) return null;
     const built = buildLogFields(calcType, unit, values);
     if (!built.ok) return null;
@@ -210,9 +280,11 @@ export function LogForm({
       unit,
       values,
       today,
+      feeling: initialFeeling,
+      setCount,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data, mode, exerciseId, logId, date, calcType, unit, weight, baseWeight, sideWeight, today]);
+  }, [data, mode, exerciseId, logId, date, calcType, unit, weight, baseWeight, sideWeight, today, willAppendToday, initialFeeling, setCount]);
 
   function changeCalcType(next: CalcType) {
     if (next === calcType) return;
@@ -245,13 +317,25 @@ export function LogForm({
     setErrors([]);
   }
 
-  function buildFormInput(todayNow: string) {
+  function parseOptionalReps(): { ok: true; value: number | undefined } | { ok: false; error: string } {
+    const trimmed = repsText.trim();
+    if (trimmed === '') return { ok: true, value: undefined };
+    if (!/^\d+$/.test(trimmed)) return { ok: false, error: '次数必须是大于等于 1 的整数' };
+    const n = Number(trimmed);
+    if (!Number.isSafeInteger(n) || n < 1) return { ok: false, error: '次数必须是大于等于 1 的整数' };
+    return { ok: true, value: n };
+  }
+
+  function buildFormInput(todayNow: string, selectedFeeling: EffortLevel, reps?: number) {
     return {
       date,
       calcType,
       unit,
       values,
       today: todayNow,
+      feeling: selectedFeeling,
+      reps,
+      setCount: mode === 'edit-log' || mode === 'edit-entry' ? 1 : setCount,
     };
   }
 
@@ -267,10 +351,15 @@ export function LogForm({
     onDone(info);
   }
 
-  function submit() {
+  function submit(selectedFeeling: EffortLevel) {
     if (savingRef.current) return;
     setErrors([]);
     const todayNow = getToday();
+    const repsCheck = parseOptionalReps();
+    if (!repsCheck.ok) {
+      setErrors([repsCheck.error]);
+      return;
+    }
 
     if (mode === 'create-exercise') {
       savingRef.current = true;
@@ -278,7 +367,18 @@ export function LogForm({
       try {
         const result = createExercise(
           data,
-          { name, bodyPart, calcType, unit, values, date, today: todayNow },
+          {
+            name,
+            bodyPart,
+            calcType,
+            unit,
+            values,
+            date,
+            today: todayNow,
+            feeling: selectedFeeling,
+            reps: repsCheck.value,
+            setCount,
+          },
           (prefix) => `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`,
         );
         if (!result.ok) {
@@ -300,13 +400,91 @@ export function LogForm({
     }
 
     if (!exerciseId) return;
+
+    // 编辑单组 SetEntry
+    if (mode === 'edit-entry') {
+      if (!logId || !entryId) {
+        setErrors(['要编辑的组记录不存在']);
+        return;
+      }
+      savingRef.current = true;
+      setSaving(true);
+      try {
+        const result = updateSetEntry(data, {
+          exerciseId,
+          logId,
+          entryId,
+          calcType,
+          unit,
+          values,
+          feeling: selectedFeeling,
+          reps: repsCheck.value,
+        });
+        if (!result.ok) {
+          setErrors(result.errors);
+          return;
+        }
+        persistSuccess(result.data, {
+          mode,
+          exerciseId,
+          logId: result.log.id,
+          outcome: 'updated',
+          bodyPart: exercise?.bodyPart ?? bodyPart,
+        });
+      } finally {
+        savingRef.current = false;
+        setSaving(false);
+      }
+      return;
+    }
+
+    // 今日换重量/加组：默认追加为今日新组，不覆盖已有热身/主力组
+    if (mode === 'update-weight' && date === todayNow && targetDayLog && sameDayAction === 'append') {
+      savingRef.current = true;
+      setSaving(true);
+      try {
+        const appended = appendSetsToDay(
+          data,
+          {
+            exerciseId,
+            date,
+            calcType,
+            unit,
+            values,
+            today: todayNow,
+            feeling: selectedFeeling,
+            reps: repsCheck.value,
+            count: setCount,
+          },
+          (prefix) => `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`,
+        );
+        if (appended.status === 'error') {
+          setErrors(appended.errors);
+          return;
+        }
+        persistSuccess(appended.data, {
+          mode,
+          exerciseId,
+          logId: appended.log.id,
+          outcome: 'appended',
+          bodyPart: exercise?.bodyPart ?? bodyPart,
+          addedEntryIds: appended.addedEntryIds,
+          feedbackMessage: appended.feedbackMessage,
+        });
+      } finally {
+        savingRef.current = false;
+        setSaving(false);
+      }
+      return;
+    }
+
     savingRef.current = true;
     setSaving(true);
     try {
       const result: SaveLogResult = saveLog(data, {
         exerciseId,
         logId: logId ?? undefined,
-        ...buildFormInput(todayNow),
+        ...buildFormInput(todayNow, selectedFeeling, repsCheck.value),
         overwriteExisting: false,
       });
 
@@ -329,7 +507,7 @@ export function LogForm({
         return;
       }
       if (result.status === 'overwrite-confirmation') {
-        setPendingOverwrite({ existing: result.existing, incoming: result.incoming });
+        setPendingOverwrite({ existing: result.existing, incoming: result.incoming, feeling: selectedFeeling });
         return;
       }
       const info: LogCommitInfo = {
@@ -353,10 +531,11 @@ export function LogForm({
     setErrors([]);
     try {
       const todayNow = getToday();
+      const repsCheck = parseOptionalReps();
       const result = saveLog(data, {
         exerciseId,
         logId: logId ?? undefined,
-        ...buildFormInput(todayNow),
+        ...buildFormInput(todayNow, pendingOverwrite.feeling, repsCheck.ok ? repsCheck.value : undefined),
         overwriteExisting: true,
       });
       if (result.status === 'saved') {
@@ -464,7 +643,6 @@ export function LogForm({
       noValidate
       onSubmit={(event) => {
         event.preventDefault();
-        submit();
       }}
       className="space-y-4 pb-1"
       aria-labelledby={titleId}
@@ -764,22 +942,91 @@ export function LogForm({
         ) : null}
       </div>
 
-      <div>
-        <label htmlFor="log-date" className="text-secondary mb-1.5 block text-[12px] font-medium">
-          训练日期
-        </label>
-        <input
-          id="log-date"
-          type="date"
-          value={date}
-          max={today}
-          onChange={(event) => setDate(event.target.value)}
-          className="input-base h-11"
-        />
-        <p className="text-muted mt-1 text-[11px]">
-          默认今天；可改为更早的日期补录，不能晚于今天（<span className="tabular-nums">{today}</span>）。
-        </p>
+      {/* 可选：组数 / 单组次数（体感直接并入底部三个保存按钮） */}
+      <div className="grid grid-cols-2 gap-2.5">
+        {mode === 'create-exercise' || mode === 'update-weight' ? (
+          <div>
+            <span className="text-secondary mb-1.5 block text-[12px] font-medium">组数</span>
+            <div className="flex items-center gap-1" role="group" aria-label="组数">
+              {[1, 2, 3, 4, 5].map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  aria-pressed={setCount === n}
+                  data-testid={`form-set-count-${n}`}
+                  onClick={() => setSetCount(n)}
+                  className={`h-9 flex-1 rounded-lg text-[12px] font-medium tabular-nums transition-colors ${
+                    setCount === n ? 'bg-accent text-accent' : 'bg-subtle text-secondary'
+                  }`}
+                >
+                  ×{n}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : null}
+
+        <div className={mode === 'create-exercise' || mode === 'update-weight' ? '' : 'col-span-2'}>
+          <label htmlFor="log-reps" className="text-secondary mb-1.5 block text-[12px] font-medium">
+            单组次数（选填）
+          </label>
+          <input
+            id="log-reps"
+            type="number"
+            inputMode="numeric"
+            min={1}
+            step={1}
+            value={repsText}
+            onChange={(event) => setRepsText(event.target.value)}
+            placeholder="如 10"
+            className="input-base h-9 min-h-[36px]"
+          />
+        </div>
       </div>
+
+      {mode !== 'edit-entry' ? (
+        <div className="space-y-2">
+          <div>
+            <label htmlFor="log-date" className="text-secondary mb-1.5 block text-[12px] font-medium">
+              训练日期
+            </label>
+            <input
+              id="log-date"
+              type="date"
+              value={date}
+              max={today}
+              onChange={(event) => setDate(event.target.value)}
+              className="input-base h-11"
+            />
+            <p className="text-muted mt-1 text-[11px]">
+              默认今天；可改为更早的日期补录，不能晚于今天（<span className="tabular-nums">{today}</span>）。
+            </p>
+          </div>
+          {isTodayAppendEligible ? (
+            <div className="space-y-1.5" data-testid="same-day-action-group">
+              <SegmentedControl<'append' | 'overwrite'>
+                value={sameDayAction}
+                ariaLabel="今日已有记录时的保存方式"
+                options={[
+                  { value: 'append', label: '追加为新一组' },
+                  { value: 'overwrite', label: '覆盖今日原记录' },
+                ]}
+                onChange={setSameDayAction}
+              />
+              {willAppendToday ? (
+                <p className="text-secondary text-[11px] leading-relaxed">
+                  今日已有{' '}
+                  <span className="tabular-nums">
+                    {targetDayLog?.entries ? targetDayLog.entries.length : 1}
+                  </span>{' '}
+                  组记录；保存后将按顺序追加{' '}
+                  <span className="tabular-nums">{setCount}</span> 组，并自动重算当日主力重量。
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       {/* 实时总重预览条 */}
       <div
@@ -836,23 +1083,87 @@ export function LogForm({
         </div>
       ) : null}
 
-      <button
-        type="submit"
-        disabled={saving}
-        className="btn-primary flex h-12 w-full items-center justify-center gap-1.5 rounded-xl text-[14px] font-semibold disabled:opacity-60"
-        data-testid="submit-log"
-      >
-        <Check size={16} strokeWidth={2} aria-hidden="true" />
-        {saving
-          ? '保存中…'
-          : mode === 'create-exercise'
-            ? '保存动作'
-            : mode === 'edit-log'
-              ? '保存修改'
-              : exercise && exercise.logs.length === 0
-                ? '记录首次重量'
-                : '保存记录'}
-      </button>
+      {/* 底部统一为三个体感保存按钮：点哪个直接以该体感保存/追加/修改 */}
+      <div className="space-y-1.5" data-testid="submit-feeling-group">
+        <div className="flex items-center justify-between text-[11px]">
+          <span className="text-secondary font-medium">
+            {saving
+              ? '保存中…'
+              : mode === 'create-exercise'
+                ? '选择体感并保存动作'
+                : isEditMode
+                  ? '选择体感并保存修改'
+                  : exercise && exercise.logs.length === 0
+                    ? '选择体感并记录首次重量'
+                    : willAppendToday
+                      ? `选择体感并追加${setCount > 1 ? ` ${setCount} 组` : '为今日新组'}`
+                      : '选择体感并保存记录'}
+          </span>
+          {isEditMode && initialFeeling !== undefined ? (
+            <span className="text-muted">原体感：{EFFORT_LABELS[initialFeeling]}</span>
+          ) : null}
+        </div>
+        <div className="grid grid-cols-3 gap-2">
+          {EFFORT_LEVELS.map((level) => {
+            const hasInitial = isEditMode && initialFeeling !== undefined;
+            const isCurrent = hasInitial && initialFeeling === level;
+            const subText = isCurrent
+              ? '原体感'
+              : level === 'easy'
+                ? '有余力'
+                : level === 'good'
+                  ? '主力正好'
+                  : '近变形';
+            let buttonClass = 'bg-surface border-subtle card-press border';
+            let titleClass =
+              level === 'easy'
+                ? 'text-green'
+                : level === 'hard'
+                  ? 'text-danger'
+                  : 'text-primary';
+            let subClass = 'text-muted';
+
+            if (hasInitial) {
+              if (isCurrent) {
+                if (level === 'easy') {
+                  buttonClass = 'bg-green-soft border-green-soft card-press border';
+                  titleClass = 'text-green';
+                  subClass = 'text-green opacity-80';
+                } else if (level === 'hard') {
+                  buttonClass = 'bg-danger-soft border-danger card-press border';
+                  titleClass = 'text-danger';
+                  subClass = 'text-danger opacity-80';
+                } else {
+                  buttonClass = 'btn-primary';
+                  titleClass = '';
+                  subClass = 'opacity-80';
+                }
+              }
+            } else if (level === 'good') {
+              buttonClass = 'btn-primary';
+              titleClass = '';
+              subClass = 'opacity-80';
+            }
+
+            return (
+              <button
+                key={level}
+                type="button"
+                disabled={saving}
+                aria-pressed={hasInitial ? isCurrent : undefined}
+                data-testid={`form-feel-${level}`}
+                onClick={() => submit(level)}
+                className={`flex h-12 flex-col items-center justify-center rounded-xl leading-tight disabled:opacity-60 ${buttonClass}`}
+              >
+                <span className={`text-[13px] font-semibold ${titleClass}`}>
+                  {EFFORT_LABELS[level]}
+                </span>
+                <span className={`text-[10px] ${subClass}`}>{subText}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
 
       <ConfirmDialog
         open={pendingOverwrite !== null}

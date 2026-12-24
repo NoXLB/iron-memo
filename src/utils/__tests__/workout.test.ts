@@ -23,7 +23,9 @@ import {
   ALL_PARTS,
   DEFAULT_BODY_PARTS,
   DEFAULT_SETTINGS,
+  OVERVIEW_TAB,
   addBodyPart,
+  appendSetsToDay,
   buildChartRuns,
   countLogs,
   createExercise,
@@ -31,6 +33,9 @@ import {
   deleteBodyPart,
   deleteExercise,
   deleteLog,
+  deleteSetEntries,
+  deriveDayRepresentative,
+  deriveDaySummary,
   deriveExercise,
   deriveStages,
   filterExercises,
@@ -46,6 +51,7 @@ import {
   showIncreaseHint,
   simulateLogDraft,
   trainingFieldsEqual,
+  updateSetEntry,
   updateSettings,
   validateInactivityThreshold,
   validateMaintainThreshold,
@@ -395,7 +401,7 @@ describe('A01–A10 加重提示与长期搁置（本地今天固定 2026-12-16�
     expect(showIncreaseHint({ count: 4, lastDate: '2026-10-31' }, TODAY, updated.settings)).toBe(false);
   });
 
-  it('A05: 今天以 45 kg 维持 → 5 次、今天、有提示；撤销后恢复 4 次、31 天前、无提示、无绿点', () => {
+  it('A05: 中断 31 天后今天以 45 kg 维持 → 5 次、今天、进入回归适应期不误催加重；撤销后恢复 4 次、31 天前', () => {
     const logs = kgSeries(['2026-11-06', '2026-11-09', '2026-11-12', '2026-11-15']);
     const data = makeData([makeExercise(logs, { id: 'ex_a' })]);
     const maintained = quickMaintain(data, 'ex_a', TODAY, stableFactory());
@@ -407,7 +413,10 @@ describe('A01–A10 加重提示与长期搁置（本地今天固定 2026-12-16�
     const afterMaintain = deriveExercise(maintained.data.exercises[0], TODAY, settings);
     expect(afterMaintain.currentStage).toMatchObject({ count: 5, startDate: '2026-11-06', spanDays: 40 });
     expect(afterMaintain.trainedToday).toBe(true);
-    expect(afterMaintain.showHint).toBe(true);
+    expect(afterMaintain.isReturning).toBe(true);
+    expect(afterMaintain.returnGapDays).toBe(31);
+    expect(afterMaintain.statusKind).toBe('returning');
+    expect(afterMaintain.showHint).toBe(false);
 
     const revoked = deleteLog(maintained.data, 'ex_a', maintained.log.id);
     expect(revoked.ok).toBe(true);
@@ -1123,7 +1132,7 @@ describe('表单副本模拟：是否“将记为一次维持”与补录后的�
 // 动作 / 部位管理
 // ---------------------------------------------------------------------------
 describe('动作与部位管理', () => {
-  it('部位新增：去首尾空白，拒绝空名、重名与保留名“全部”', () => {
+  it('部位新增：去首尾空白，拒绝空名、重名与保留名“总览”/“全部”', () => {
     const data = createInitialData();
     const added = addBodyPart(data, '  腿  ');
     expect(added.ok).toBe(true);
@@ -1134,7 +1143,8 @@ describe('动作与部位管理', () => {
     expect(addBodyPart(data, '   ').ok).toBe(false);
     expect(addBodyPart(data, '胸').ok).toBe(false);
     expect(addBodyPart(data, '全部').ok).toBe(false);
-    expect(addBodyPart(data, ' 全部 ').ok).toBe(false);
+    expect(addBodyPart(data, '总览').ok).toBe(false);
+    expect(addBodyPart(data, ' 总览 ').ok).toBe(false);
   });
 
   it('部位改名：同步关联动作，拒绝重名/空名/保留名，且保持动作顺序', () => {
@@ -1154,6 +1164,7 @@ describe('动作与部位管理', () => {
     ]);
     expect(renameBodyPart(data, '背', '胸').ok).toBe(false);
     expect(renameBodyPart(data, '背', '全部').ok).toBe(false);
+    expect(renameBodyPart(data, '背', '总览').ok).toBe(false);
     expect(renameBodyPart(data, '背', ' ').ok).toBe(false);
     expect(renameBodyPart(data, '不存在', '腿').ok).toBe(false);
     const same = renameBodyPart(data, '背', '背');
@@ -1168,9 +1179,10 @@ describe('动作与部位管理', () => {
     const deleted = deleteBodyPart(data, '腹');
     expect(deleted.ok).toBe(true);
     if (deleted.ok) expect(deleted.data.bodyParts).toEqual(['胸', '肩', '背']);
-    expect(resolveActivePart('腹', ['胸', '肩', '背'])).toBe(ALL_PARTS);
+    expect(resolveActivePart('腹', ['胸', '肩', '背'])).toBe(OVERVIEW_TAB);
+    expect(resolveActivePart('全部', ['胸', '肩', '背'])).toBe(OVERVIEW_TAB);
     expect(resolveActivePart('背', ['胸', '肩', '背'])).toBe('背');
-    expect(resolveActivePart(ALL_PARTS, ['胸', '肩', '背'])).toBe(ALL_PARTS);
+    expect(resolveActivePart(ALL_PARTS, ['胸', '肩', '背'])).toBe(OVERVIEW_TAB);
   });
 
   it('动作改名：只改名称与部位，保留 ID、日志与默认类型/单位；空名称被拒绝', () => {
@@ -1233,4 +1245,140 @@ export type { AppData, Exercise };
 
 it('拒绝分项合法但合计超出安全整数范围的重量', () => {
   expect(buildLogFields('dumbbell', 'kg', { sideWeight: '5000000000000' }).ok).toBe(false);
+});
+
+describe('多组逐条记录、主力工作重量与体感状态推导', () => {
+  it('10kg 轻松 → 15kg 吃力 → 12.5kg 合适 ×2：主力锁定 12.5 kg，摸高试探 15 kg，共 4 组有效 3 组', () => {
+    const start = makeData([makeExercise([], { id: 'ex_press', name: '哑铃推举', bodyPart: '肩' })]);
+    const r1 = appendSetsToDay(
+      start,
+      { exerciseId: 'ex_press', date: TODAY, calcType: 'dumbbell', unit: 'kg', values: { sideWeight: '5' }, feeling: 'easy', today: TODAY },
+      stableFactory(),
+    );
+    expect(r1.status).toBe('saved');
+    if (r1.status !== 'saved') return;
+    expect(r1.feedbackMessage).toContain('有余力');
+
+    const r2 = appendSetsToDay(
+      r1.data,
+      { exerciseId: 'ex_press', date: TODAY, calcType: 'dumbbell', unit: 'kg', values: { sideWeight: '7.5' }, feeling: 'hard', today: TODAY },
+      stableFactory(),
+    );
+    expect(r2.status).toBe('saved');
+    if (r2.status !== 'saved') return;
+    expect(r2.feedbackMessage).toContain('减重');
+
+    const r3 = appendSetsToDay(
+      r2.data,
+      { exerciseId: 'ex_press', date: TODAY, calcType: 'dumbbell', unit: 'kg', values: { sideWeight: '6.25' }, feeling: 'good', count: 2, reps: 10, today: TODAY },
+      stableFactory(),
+    );
+    expect(r3.status).toBe('saved');
+    if (r3.status !== 'saved') return;
+
+    const ex = r3.data.exercises[0];
+    expect(ex.logs).toHaveLength(1);
+    expect(ex.logs[0].totalWeight).toBe(12.5);
+    expect(ex.logs[0].entries).toHaveLength(4);
+    expect(ex.logs[0].entries?.[2].reps).toBe(10);
+    expect(ex.logs[0].entries?.[3].reps).toBe(10);
+
+    const summary = deriveDaySummary(ex.logs[0]);
+    expect(summary.isLegacy).toBe(false);
+    expect(summary.totalSets).toBe(4);
+    expect(summary.effectiveSets).toBe(3);
+    expect(summary.representative).toMatchObject({ totalWeight: 12.5, unit: 'kg', feeling: 'good' });
+    expect(summary.peakHardAttempt).toMatchObject({ totalWeight: 15, unit: 'kg' });
+
+    // 后程同重量吃力 → 智能提示后程力竭属正常刺激
+    const r4 = appendSetsToDay(
+      r3.data,
+      { exerciseId: 'ex_press', date: TODAY, calcType: 'dumbbell', unit: 'kg', values: { sideWeight: '6.25' }, feeling: 'hard', today: TODAY },
+      stableFactory(),
+    );
+    expect(r4.status).toBe('saved');
+    if (r4.status !== 'saved') return;
+    expect(r4.feedbackMessage).toContain('后程力竭');
+
+    // 批量撤销刚加的 1 组 / 多组
+    const undone = deleteSetEntries(r4.data, 'ex_press', r4.log.id, r4.addedEntryIds);
+    expect(undone.ok).toBe(true);
+    if (!undone.ok) return;
+    expect(undone.data.exercises[0].logs[0].entries).toHaveLength(4);
+
+    // 编辑单组：把第 3 组改为 15kg 吃力 → 重新同步主力
+    const edited = updateSetEntry(r3.data, {
+      exerciseId: 'ex_press',
+      logId: r3.log.id,
+      entryId: r3.log.entries![2].id,
+      calcType: 'dumbbell',
+      unit: 'kg',
+      values: { sideWeight: '7.5' },
+      feeling: 'hard',
+      reps: 6,
+    });
+    expect(edited.ok).toBe(true);
+    if (!edited.ok) return;
+    expect(edited.log.entries?.[2]).toMatchObject({ totalWeight: 15, feeling: 'hard', reps: 6 });
+    expect(deriveDayRepresentative(edited.log.entries!).totalWeight).toBe(12.5);
+  });
+
+  it('旧版今日无 entries 日志追加新组时无损保留原记录为第 1 组', () => {
+    const data = makeData([makeExercise([makeLog(TODAY, 45, 'kg', 'machine', { id: 'log_legacy' })], { id: 'ex_a' })]);
+    const appended = appendSetsToDay(
+      data,
+      { exerciseId: 'ex_a', date: TODAY, calcType: 'machine', unit: 'kg', values: { weight: '45' }, feeling: 'good', today: TODAY },
+      stableFactory(),
+    );
+    expect(appended.status).toBe('saved');
+    if (appended.status !== 'saved') return;
+    expect(appended.log.id).toBe('log_legacy');
+    expect(appended.log.entries).toHaveLength(2);
+    expect(appended.log.entries?.[0].feeling).toBeUndefined();
+    expect(appended.log.entries?.[0].totalWeight).toBe(45);
+    expect(appended.log.entries?.[1].feeling).toBe('good');
+  });
+
+  it('连续 2 次主力轻松触发加重提示；连续吃力抑制加重提示并标记 overload', () => {
+    const easyEx = makeExercise(
+      [
+        {
+          id: 'l1',
+          date: '2026-12-13',
+          calcType: 'machine',
+          unit: 'kg',
+          totalWeight: 40,
+          entries: [{ id: 'e1', calcType: 'machine', unit: 'kg', totalWeight: 40, feeling: 'easy' }],
+        },
+        {
+          id: 'l2',
+          date: TODAY,
+          calcType: 'machine',
+          unit: 'kg',
+          totalWeight: 40,
+          entries: [{ id: 'e2', calcType: 'machine', unit: 'kg', totalWeight: 40, feeling: 'easy' }],
+        },
+      ],
+      { id: 'ex_easy' },
+    );
+    const dEasy = deriveExercise(easyEx, TODAY, settings);
+    expect(dEasy.showHint).toBe(true);
+    expect(dEasy.hintReason).toBe('consecutive-easy');
+    expect(dEasy.statusKind).toBe('increase');
+
+    const hardEx = makeExercise(
+      ['2026-12-07', '2026-12-10', '2026-12-13', TODAY].map((date, idx) => ({
+        id: `lh_${idx}`,
+        date,
+        calcType: 'machine' as const,
+        unit: 'kg',
+        totalWeight: 50,
+        entries: [{ id: `eh_${idx}`, calcType: 'machine' as const, unit: 'kg', totalWeight: 50, feeling: 'hard' as const }],
+      })),
+      { id: 'ex_hard' },
+    );
+    const dHard = deriveExercise(hardEx, TODAY, settings);
+    expect(dHard.showHint).toBe(false);
+    expect(dHard.statusKind).toBe('overload');
+  });
 });

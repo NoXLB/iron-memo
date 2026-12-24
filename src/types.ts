@@ -2,6 +2,25 @@ export type CalcType = 'machine' | 'barbell' | 'dumbbell';
 
 export type Theme = 'light' | 'dark';
 
+export type EffortLevel = 'easy' | 'good' | 'hard';
+
+/** 单组记录：每一条严格代表 1 组，数组顺序即「第 1 组、第 2 组…」 */
+export interface SetEntry {
+  id: string;
+  calcType: CalcType;
+  /** 规范化后的单位：kg / lb 小写，自定义单位保留原文 */
+  unit: string;
+  totalWeight: number;
+  /** 仅 barbell 保存 */
+  baseWeight?: number;
+  /** 仅 barbell / dumbbell 保存 */
+  sideWeight?: number;
+  /** 可选体感：轻松 / 合适 / 吃力 */
+  feeling?: EffortLevel;
+  /** 可选单组次数：正整数 >= 1 */
+  reps?: number;
+}
+
 export interface Settings {
   /** 提示所需维持次数，整数且 >= 2，默认 4 */
   maintainAlertThreshold: number;
@@ -21,7 +40,42 @@ export interface WorkoutLog {
   baseWeight?: number;
   /** 仅 barbell / dumbbell 保存 */
   sideWeight?: number;
+  /** 可选逐组明细（旧版 V1 日志无此字段，不伪造） */
+  entries?: SetEntry[];
 }
+
+export interface DayRepresentative {
+  calcType: CalcType;
+  unit: string;
+  totalMilli: number;
+  totalWeight: number;
+  baseWeight?: number;
+  sideWeight?: number;
+  feeling: EffortLevel | null;
+}
+
+export interface DaySummary {
+  /** 无 entries 时为 true（旧版 V1 单条日志） */
+  isLegacy: boolean;
+  representative: DayRepresentative;
+  /** 旧版日志无组明细时为 null */
+  totalSets: number | null;
+  /** 有效组数（合适 + 吃力 + 未标体感的正式组）；旧版日志为 null */
+  effectiveSets: number | null;
+  easySets: number;
+  goodSets: number;
+  hardSets: number;
+  /** 比当日主力更重的「吃力」摸高试探（同单位） */
+  peakHardAttempt: {
+    totalMilli: number;
+    totalWeight: number;
+    unit: string;
+  } | null;
+}
+
+export type ExerciseStatusKind = 'unrecorded' | 'returning' | 'increase' | 'overload' | 'steady';
+
+export type HintReason = 'consecutive-easy' | 'maintain-threshold' | null;
 
 export interface Exercise {
   id: string;
@@ -86,4 +140,14 @@ export interface DerivedExercise {
   lastLog: WorkoutLog | null;
   currentCalcType: CalcType;
   currentUnit: string;
+  todaySummary: DaySummary | null;
+  lastDaySummary: DaySummary | null;
+  isReturning: boolean;
+  returnGapDays: number | null;
+  statusKind: ExerciseStatusKind;
+  hintReason: HintReason;
+  /** 同单位历史最高总重（千分值） */
+  prMilli: number | null;
+  /** 当前主力相对 PR 的比值 0..1 */
+  prRatio: number | null;
 }

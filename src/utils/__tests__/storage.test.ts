@@ -279,7 +279,7 @@ describe('本地存储：三个本地键、首次数据与主题', () => {
 
   it('筛选值存取与安全回退', () => {
     const storage = new MemoryStorage();
-    expect(loadActivePartRaw(storage)).toBe('全部');
+    expect(loadActivePartRaw(storage)).toBe('总览');
     expect(saveActivePart(storage, '背')).toBe(true);
     expect(storage.getItem(ACTIVE_PART_KEY)).toBe('背');
     expect(loadActivePartRaw(storage)).toBe('背');
@@ -579,6 +579,7 @@ describe('旧版 v1 兼容与全量校验（T02 / T13 的校验部分）', () =>
 
     expect(errorMessages(JSON.stringify({ ...PRD_EXAMPLE, bodyParts: ['胸', '胸', '背', '腹'] })).join('\n')).toMatch(/部位名称重复/);
     expect(errorMessages(JSON.stringify({ ...PRD_EXAMPLE, bodyParts: ['胸', '全部', '背', '腹'] })).join('\n')).toMatch(/保留名称/);
+    expect(errorMessages(JSON.stringify({ ...PRD_EXAMPLE, bodyParts: ['胸', '总览', '背', '腹'] })).join('\n')).toMatch(/保留名称/);
     expect(errorMessages(JSON.stringify({ ...PRD_EXAMPLE, bodyParts: ['胸', ' ', '背', '腹'] })).join('\n')).toMatch(/部位名称无效/);
     expect(errorMessages(JSON.stringify({ ...PRD_EXAMPLE, bodyParts: '胸' })).join('\n')).toMatch(/bodyParts 必须是字符串数组/);
     expect(errorMessages(JSON.stringify({ ...PRD_EXAMPLE, exercises: {} })).join('\n')).toMatch(/exercises 必须是数组/);
@@ -664,9 +665,9 @@ describe('导入预览、快照、写入与失败回滚（T13 / T14）', () => {
     expect(applied.ok).toBe(true);
     if (!applied.ok) return;
     expect(applied.theme).toBe('dark');
-    expect(applied.activePart).toBe('全部');
+    expect(applied.activePart).toBe('总览');
     expect(otherStorage.getItem(THEME_KEY)).toBe('dark');
-    expect(otherStorage.getItem(ACTIVE_PART_KEY)).toBe('全部');
+    expect(otherStorage.getItem(ACTIVE_PART_KEY)).toBe('总览');
     expect(otherStorage.getItem('unrelated_key')).toBe('keep-me');
     const stored = JSON.parse(otherStorage.getItem(DATA_KEY) as string) as AppData;
     expect(stored.version).toBe(1);
@@ -891,6 +892,86 @@ describe('导入预览、快照、写入与失败回滚（T13 / T14）', () => {
     const reloaded = loadData(storage, { today: TODAY });
     expect(reloaded.corrupted).toBe(false);
     expect(reloaded.data.settings).toEqual({ maintainAlertThreshold: 5, inactivityThresholdDays: 45 });
+  });
+
+  it('旧存储 active_part 为「全部」时自动映射为「总览」', () => {
+    const storage = new MemoryStorage();
+    storage.setItem(ACTIVE_PART_KEY, '全部');
+    expect(loadActivePartRaw(storage)).toBe('总览');
+  });
+
+  it('带 entries[] 逐组明细的 V1 备份完整往返且旧日志不被附加多余字段', () => {
+    const data = makeData([
+      makeExercise(
+        [
+          makeLog('2026-12-10', 40, 'kg', 'machine', { id: 'log_old' }),
+          {
+            id: 'log_new',
+            date: TODAY,
+            calcType: 'dumbbell',
+            sideWeight: 6.25,
+            totalWeight: 12.5,
+            unit: 'kg',
+            entries: [
+              { id: 'set_1', calcType: 'dumbbell', sideWeight: 5, totalWeight: 10, unit: 'kg', feeling: 'easy' },
+              { id: 'set_2', calcType: 'dumbbell', sideWeight: 7.5, totalWeight: 15, unit: 'kg', feeling: 'hard' },
+              { id: 'set_3', calcType: 'dumbbell', sideWeight: 6.25, totalWeight: 12.5, unit: 'kg', feeling: 'good', reps: 10 },
+            ],
+          },
+        ],
+        { id: 'ex_mix', name: '哑铃推举', bodyPart: '肩' },
+      ),
+    ]);
+    const text = serializeExport(data, 'dark', new Date('2026-12-16T10:00:00.000Z'));
+    const parsed = parseBackupText(text, { today: TODAY });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.data.version).toBe(1);
+    const logs = parsed.data.exercises[0].logs;
+    expect('entries' in logs[0]).toBe(false);
+    expect(logs[1].totalWeight).toBe(12.5);
+    expect(logs[1].entries).toHaveLength(3);
+    expect(logs[1].entries?.[2]).toMatchObject({ feeling: 'good', reps: 10 });
+  });
+
+  it('拒绝非法 entries[]（空数组、重复 ID、非法 feeling、非法 reps、公式错误）', () => {
+    const makeWithEntries = (entries: unknown) => {
+      const copy = structuredClone(PRD_EXAMPLE) as Record<string, unknown>;
+      const ex = (copy.exercises as Array<Record<string, unknown>>)[0];
+      const log = (ex.logs as Array<Record<string, unknown>>)[0];
+      log.entries = entries;
+      return JSON.stringify(copy);
+    };
+    expect(errorMessages(makeWithEntries([])).join('\n')).toMatch(/entries 必须是非空数组/);
+    expect(
+      errorMessages(
+        makeWithEntries([
+          { id: 's1', calcType: 'barbell', baseWeight: 20, sideWeight: 12.5, totalWeight: 45, unit: 'kg' },
+          { id: 's1', calcType: 'barbell', baseWeight: 20, sideWeight: 12.5, totalWeight: 45, unit: 'kg' },
+        ]),
+      ).join('\n'),
+    ).toMatch(/重复/);
+    expect(
+      errorMessages(
+        makeWithEntries([
+          { id: 's1', calcType: 'barbell', baseWeight: 20, sideWeight: 12.5, totalWeight: 45, unit: 'kg', feeling: 'bad' },
+        ]),
+      ).join('\n'),
+    ).toMatch(/体感/);
+    expect(
+      errorMessages(
+        makeWithEntries([
+          { id: 's1', calcType: 'barbell', baseWeight: 20, sideWeight: 12.5, totalWeight: 45, unit: 'kg', reps: 0 },
+        ]),
+      ).join('\n'),
+    ).toMatch(/次数/);
+    expect(
+      errorMessages(
+        makeWithEntries([
+          { id: 's1', calcType: 'barbell', baseWeight: 20, sideWeight: 12.5, totalWeight: 50, unit: 'kg' },
+        ]),
+      ).join('\n'),
+    ).toMatch(/公式不一致/);
   });
 
   it('不导出本地筛选值：备份对象只有 version/exportedAt/settings/bodyParts/exercises', () => {

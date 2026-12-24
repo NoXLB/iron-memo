@@ -1,15 +1,18 @@
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { AlertTriangle, ArrowUpDown, Cloud, Dumbbell, Moon, Plus, Sun } from 'lucide-react';
 import type { AppData, DerivedExercise, Theme } from '../types';
+import type { TrainingOverview } from '../utils/status';
 import type { CloudStatusBadge } from '../hooks/useCloudBackup';
-import { ALL_PARTS, filterExercises } from '../utils/workout';
+import { OVERVIEW_TAB, filterExercises } from '../utils/workout';
 import { formatWeightMilli, formulaCompact } from '../utils/weight';
 import { ExerciseCard } from '../components/ExerciseCard';
+import { OverviewPanel } from '../components/OverviewPanel';
 import { MOTION } from '../constants/motion';
 
 interface HomePageProps {
   data: AppData;
   derivedMap: Record<string, DerivedExercise>;
+  overview: TrainingOverview;
   activePart: string;
   theme: Theme;
   storageIssue: string | null;
@@ -26,12 +29,13 @@ interface HomePageProps {
 }
 
 /**
- * 首页：顶栏（主题、设置与备份、新增动作）+ 部位筛选 + 高密度两行动作列表。
- * 所有状态从 logs 动态推导；卡片只跳转详情，不放写入按钮。
+ * 首页：顶栏（主题、设置与备份、新增动作）+ 导航栏（总览 + 各部位）+ 内容区。
+ * 「总览」直接展示训练状态面板；各部位展示高密度两行动作列表及末尾快捷新增入口。
  */
 export function HomePage({
   data,
   derivedMap,
+  overview,
   activePart,
   theme,
   storageIssue,
@@ -47,9 +51,10 @@ export function HomePage({
   cloudStatus,
 }: HomePageProps) {
   const reduce = useReducedMotion();
+  const isOverview = activePart === OVERVIEW_TAB;
   const visible = filterExercises(data.exercises, activePart);
-  const isGlobalEmpty = data.exercises.length === 0 && activePart === ALL_PARTS;
-  const isPartEmpty = activePart !== ALL_PARTS && visible.length === 0;
+  const isGlobalEmpty = data.exercises.length === 0 && isOverview;
+  const isPartEmpty = !isOverview && visible.length === 0;
 
   return (
     <div className="app-outer bg-app min-h-[100dvh]">
@@ -94,7 +99,7 @@ export function HomePage({
               </button>
               <button
                 type="button"
-                onClick={() => onOpenCreate(activePart === ALL_PARTS ? undefined : activePart)}
+                onClick={() => onOpenCreate(isOverview ? undefined : activePart)}
                 aria-label="新增动作"
                 title="新增动作"
                 className="btn-primary flex h-9 w-9 items-center justify-center rounded-full"
@@ -109,7 +114,7 @@ export function HomePage({
             aria-label="按部位筛选"
             className="no-scrollbar flex items-center gap-2 overflow-x-auto px-4 py-2.5"
           >
-            {[ALL_PARTS, ...data.bodyParts].map((part) => {
+            {[OVERVIEW_TAB, ...data.bodyParts].map((part) => {
               const selected = activePart === part;
               return (
                 <button
@@ -232,6 +237,19 @@ export function HomePage({
               已有备份？导入 JSON 数据
             </button>
           </section>
+        ) : isOverview ? (
+          <motion.main
+            key={OVERVIEW_TAB}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={reduce ? { duration: 0 } : MOTION.fast}
+          >
+            <OverviewPanel
+              overview={overview}
+              onSelectPart={onSelectPart}
+              onOpenExercise={onOpenExercise}
+            />
+          </motion.main>
         ) : isPartEmpty ? (
           <section
             aria-label="部位空状态"
@@ -268,6 +286,15 @@ export function HomePage({
                 onOpen={onOpenExercise}
               />
             ))}
+            <button
+              type="button"
+              onClick={() => onOpenCreate(activePart)}
+              data-testid="add-to-part-footer"
+              className="text-secondary border-subtle card-press mt-1 flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-dashed text-[12px] font-medium"
+            >
+              <Plus size={14} strokeWidth={2} aria-hidden="true" />
+              添加「{activePart}」动作
+            </button>
           </motion.main>
         )}
       </div>

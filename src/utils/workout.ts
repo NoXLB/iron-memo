@@ -1,8 +1,14 @@
 import type {
   AppData,
   CalcType,
+  DayRepresentative,
+  DaySummary,
   DerivedExercise,
+  EffortLevel,
   Exercise,
+  ExerciseStatusKind,
+  HintReason,
+  SetEntry,
   Settings,
   Stage,
   StageSnapshot,
@@ -24,7 +30,9 @@ import {
   type WeightStringValues,
 } from './weight';
 
-export const ALL_PARTS = '全部';
+export const OVERVIEW_TAB = '总览';
+export const LEGACY_ALL_PARTS = '全部';
+export const ALL_PARTS = OVERVIEW_TAB;
 export const DEFAULT_BODY_PARTS: readonly string[] = ['胸', '肩', '背', '腹'];
 export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
   maintainAlertThreshold: 4,
@@ -32,6 +40,31 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
 });
 export const MIN_MAINTAIN_THRESHOLD = 2;
 export const MIN_INACTIVITY_THRESHOLD = 1;
+
+export const EFFORT_LEVELS: readonly EffortLevel[] = ['easy', 'good', 'hard'];
+export const EFFORT_LABELS: Record<EffortLevel, string> = {
+  easy: '轻松',
+  good: '合适',
+  hard: '吃力',
+};
+
+export function isEffortLevel(value: unknown): value is EffortLevel {
+  return value === 'easy' || value === 'good' || value === 'hard';
+}
+
+export function validateReps(value: unknown): { ok: true; value: number } | { ok: false; error: string } {
+  if (typeof value !== 'number' || !Number.isInteger(value) || !Number.isSafeInteger(value) || value < 1) {
+    return { ok: false, error: '次数必须是大于等于 1 的整数' };
+  }
+  return { ok: true, value };
+}
+
+export function validateSetCount(value: unknown): { ok: true; value: number } | { ok: false; error: string } {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 10) {
+    return { ok: false, error: '单次批量添加组数必须在 1 到 10 之间' };
+  }
+  return { ok: true, value };
+}
 
 /** 首次打开时的空数据：仅内置四个部位，零动作 */
 export function createInitialData(): AppData {
@@ -88,7 +121,9 @@ export function validateBodyPartName(raw: unknown): { ok: true; value: string } 
   if (typeof raw !== 'string') return { ok: false, error: '部位名称必须是文本' };
   const value = raw.trim();
   if (value === '') return { ok: false, error: '部位名称不能为空' };
-  if (value === ALL_PARTS) return { ok: false, error: `「${ALL_PARTS}」为保留名称，不能用作部位名` };
+  if (value === OVERVIEW_TAB || value === LEGACY_ALL_PARTS) {
+    return { ok: false, error: `「${value}」为保留名称，不能用作部位名` };
+  }
   return { ok: true, value };
 }
 
@@ -180,31 +215,280 @@ export function stageToSnapshot(stage: Stage | null): StageSnapshot | null {
   };
 }
 
+// ---------------------------------------------------------------------------
+// 单日多组汇总与主力工作重量推导
+// ---------------------------------------------------------------------------
+
+/** 从单组数组推导当日主力工作重量：优先「合适」组，同池比组数 → 更重 → 偏吃力 → 最新 */
+export function deriveDayRepresentative(entries: readonly SetEntry[]): DayRepresentative {
+  if (entries.length === 0) {
+    throw new Error('deriveDayRepresentative 需要至少一条组记录');
+  }
+  const goodEntries = entries.filter((entry) => entry.feeling === 'good');
+  const pool = goodEntries.length > 0 ? goodEntries : entries;
+
+  interface Bucket {
+    key: string;
+    totalMilli: number;
+    unit: string;
+    count: number;
+    hardCount: number;
+    easyCount: number;
+    latestIndex: number;
+    latestEntry: SetEntry;
+  }
+
+  const buckets = new Map<string, Bucket>();
+  pool.forEach((entry, index) => {
+    const milli = weightToMilli(entry.totalWeight);
+    const key = `${entry.unit}\0${milli}`;
+    const existing = buckets.get(key);
+    if (existing) {
+      existing.count += 1;
+      if (entry.feeling === 'hard') existing.hardCount += 1;
+      if (entry.feeling === 'easy') existing.easyCount += 1;
+      existing.latestIndex = index;
+      existing.latestEntry = entry;
+    } else {
+      buckets.set(key, {
+        key,
+        totalMilli: milli,
+        unit: entry.unit,
+        count: 1,
+        hardCount: entry.feeling === 'hard' ? 1 : 0,
+        easyCount: entry.feeling === 'easy' ? 1 : 0,
+        latestIndex: index,
+        latestEntry: entry,
+      });
+    }
+  });
+
+  const sorted = Array.from(buckets.values()).sort((a, b) => {
+    if (b.count !== a.count) return b.count - a.count;
+    if (a.unit === b.unit && b.totalMilli !== a.totalMilli) return b.totalMilli - a.totalMilli;
+    if (b.hardCount !== a.hardCount) return b.hardCount - a.hardCount;
+    return b.latestIndex - a.latestIndex;
+  });
+
+  const winner = sorted[0];
+  let feeling: EffortLevel | null;
+  if (goodEntries.length > 0) {
+    feeling = 'good';
+  } else if (winner.hardCount > 0 && winner.hardCount >= winner.count / 2) {
+    feeling = 'hard';
+  } else if (winner.easyCount > 0 && winner.easyCount >= winner.hardCount) {
+    feeling = 'easy';
+  } else {
+    feeling = winner.latestEntry.feeling ?? null;
+  }
+
+  const rep: DayRepresentative = {
+    calcType: winner.latestEntry.calcType,
+    unit: winner.unit,
+    totalMilli: winner.totalMilli,
+    totalWeight: winner.totalMilli / 1000,
+    feeling,
+  };
+  if (winner.latestEntry.calcType === 'barbell') {
+    rep.baseWeight = winner.latestEntry.baseWeight;
+    rep.sideWeight = winner.latestEntry.sideWeight;
+  } else if (winner.latestEntry.calcType === 'dumbbell') {
+    rep.sideWeight = winner.latestEntry.sideWeight;
+  }
+  return rep;
+}
+
+/** 汇总单条日志（含旧版无 entries 日志的无损兼容处理） */
+export function deriveDaySummary(log: WorkoutLog): DaySummary {
+  if (!log.entries || log.entries.length === 0) {
+    const milli = weightToMilli(log.totalWeight);
+    const rep: DayRepresentative = {
+      calcType: log.calcType,
+      unit: log.unit,
+      totalMilli: milli,
+      totalWeight: milli / 1000,
+      feeling: null,
+    };
+    if (log.calcType === 'barbell') {
+      rep.baseWeight = log.baseWeight;
+      rep.sideWeight = log.sideWeight;
+    } else if (log.calcType === 'dumbbell') {
+      rep.sideWeight = log.sideWeight;
+    }
+    return {
+      isLegacy: true,
+      representative: rep,
+      totalSets: null,
+      effectiveSets: null,
+      easySets: 0,
+      goodSets: 0,
+      hardSets: 0,
+      peakHardAttempt: null,
+    };
+  }
+
+  const rep = deriveDayRepresentative(log.entries);
+  let easySets = 0;
+  let goodSets = 0;
+  let hardSets = 0;
+  let effectiveSets = 0;
+  let peakHardAttempt: DaySummary['peakHardAttempt'] = null;
+
+  for (const entry of log.entries) {
+    if (entry.feeling === 'easy') easySets += 1;
+    else if (entry.feeling === 'good') {
+      goodSets += 1;
+      effectiveSets += 1;
+    } else if (entry.feeling === 'hard') {
+      hardSets += 1;
+      effectiveSets += 1;
+      const milli = weightToMilli(entry.totalWeight);
+      if (entry.unit === rep.unit && milli > rep.totalMilli) {
+        if (!peakHardAttempt || milli > peakHardAttempt.totalMilli) {
+          peakHardAttempt = {
+            totalMilli: milli,
+            totalWeight: milli / 1000,
+            unit: entry.unit,
+          };
+        }
+      }
+    } else {
+      // 未标体感的正式组计入有效组
+      effectiveSets += 1;
+    }
+  }
+
+  return {
+    isLegacy: false,
+    representative: rep,
+    totalSets: log.entries.length,
+    effectiveSets,
+    easySets,
+    goodSets,
+    hardSets,
+    peakHardAttempt,
+  };
+}
+
+/** 将 entries 推导出的当日主力工作重量同步到 WorkoutLog 顶层字段（清理无关分项） */
+export function syncLogRepresentative(log: WorkoutLog): WorkoutLog {
+  if (!log.entries || log.entries.length === 0) return log;
+  const rep = deriveDayRepresentative(log.entries);
+  const synced: WorkoutLog = {
+    id: log.id,
+    date: log.date,
+    calcType: rep.calcType,
+    unit: rep.unit,
+    totalWeight: rep.totalWeight,
+    entries: log.entries,
+  };
+  if (rep.calcType === 'barbell') {
+    synced.baseWeight = rep.baseWeight;
+    synced.sideWeight = rep.sideWeight;
+  } else if (rep.calcType === 'dumbbell') {
+    synced.sideWeight = rep.sideWeight;
+  }
+  return synced;
+}
+
 /**
- * 统一推导入口：首页、详情、曲线、提示都使用这里的结果，不持久化任何派生字段。
+ * 统一推导入口：首页、详情、曲线、提示与总览都使用这里的结果，不持久化任何派生字段。
  */
 export function deriveExercise(exercise: Exercise, today: string, settings: Settings): DerivedExercise {
-  const stages = deriveStages(exercise.logs);
+  const sortedLogs = sortLogsAsc(exercise.logs);
+  const stages = deriveStages(sortedLogs);
   const currentStage = stages.length > 0 ? stages[stages.length - 1] : null;
-  const lastLog = latestLogOf(exercise.logs);
+  const lastLog = sortedLogs.length > 0 ? sortedLogs[sortedLogs.length - 1] : null;
+  const prevLog = sortedLogs.length >= 2 ? sortedLogs[sortedLogs.length - 2] : null;
   const daysSinceLast = lastLog ? calendarDaysBetween(lastLog.date, today) : null;
-  const showHint = currentStage
-    ? showIncreaseHint(
-        { count: currentStage.count, lastDate: currentStage.endDate },
-        today,
-        settings,
-      )
-    : false;
+  const todayLog = sortedLogs.find((log) => log.date === today) ?? null;
+  const todaySummary = todayLog ? deriveDaySummary(todayLog) : null;
+  const lastDaySummary = lastLog ? deriveDaySummary(lastLog) : null;
+
+  // 同单位历史最高重量（PR）
+  let prMilli: number | null = null;
+  let prRatio: number | null = null;
+  if (currentStage) {
+    for (const log of sortedLogs) {
+      if (log.unit === currentStage.unit) {
+        const milli = weightToMilli(log.totalWeight);
+        if (prMilli === null || milli > prMilli) prMilli = milli;
+      }
+    }
+    if (prMilli !== null && prMilli > 0) {
+      prRatio = Math.min(1, currentStage.totalMilli / prMilli);
+    }
+  }
+
+  // 长休回归检测：最近两条日志间隔 > inactivityThresholdDays 且当前仍处于活跃窗口内
+  const isActive = daysSinceLast !== null && daysSinceLast >= 0 && daysSinceLast <= settings.inactivityThresholdDays;
+  let isReturning = false;
+  let returnGapDays: number | null = null;
+  if (prevLog && lastLog && isActive) {
+    const gap = calendarDaysBetween(prevLog.date, lastLog.date);
+    if (gap > settings.inactivityThresholdDays) {
+      isReturning = true;
+      returnGapDays = gap;
+    }
+  }
+
+  // 状态与加重提示判定
+  let showHint = false;
+  let hintReason: HintReason = null;
+  let statusKind: ExerciseStatusKind = 'unrecorded';
+
+  if (!lastLog || !currentStage) {
+    statusKind = 'unrecorded';
+  } else if (!isActive) {
+    statusKind = 'steady';
+  } else if (isReturning) {
+    statusKind = 'returning';
+  } else {
+    // 采集当前阶段最近 2 次活跃（相邻间隔 <= inactivityThresholdDays）日志的主力体感
+    const stageLogs = currentStage.logs;
+    const latestStageLog = stageLogs[stageLogs.length - 1];
+    const prevStageLog = stageLogs.length >= 2 ? stageLogs[stageLogs.length - 2] : null;
+    const latestFeel = deriveDaySummary(latestStageLog).representative.feeling;
+    const prevStageGapOk =
+      prevStageLog !== null &&
+      calendarDaysBetween(prevStageLog.date, latestStageLog.date) <= settings.inactivityThresholdDays;
+    const prevFeel = prevStageGapOk && prevStageLog ? deriveDaySummary(prevStageLog).representative.feeling : null;
+
+    if (latestFeel === 'hard') {
+      showHint = false;
+      hintReason = null;
+      statusKind = prevFeel === 'hard' || todaySummary?.representative.feeling === 'hard' ? 'overload' : 'steady';
+    } else if (latestFeel === 'easy' && prevFeel === 'easy') {
+      showHint = true;
+      hintReason = 'consecutive-easy';
+      statusKind = 'increase';
+    } else if (currentStage.count >= settings.maintainAlertThreshold) {
+      showHint = true;
+      hintReason = 'maintain-threshold';
+      statusKind = 'increase';
+    } else {
+      statusKind = 'steady';
+    }
+  }
+
   return {
     stages,
     currentStage,
     hasLogs: lastLog !== null,
-    trainedToday: lastLog !== null && lastLog.date === today,
+    trainedToday: todayLog !== null,
     daysSinceLast,
     showHint,
     lastLog,
     currentCalcType: lastLog ? lastLog.calcType : exercise.defaultCalcType,
     currentUnit: lastLog ? lastLog.unit : exercise.defaultUnit,
+    todaySummary,
+    lastDaySummary,
+    isReturning,
+    returnGapDays,
+    statusKind,
+    hintReason,
+    prMilli,
+    prRatio,
   };
 }
 
@@ -309,12 +593,12 @@ export function formatMonthDay(date: string, referenceToday?: string): string {
 // ---------------------------------------------------------------------------
 
 export function resolveActivePart(activePart: string, bodyParts: readonly string[]): string {
-  if (activePart === ALL_PARTS) return ALL_PARTS;
-  return bodyParts.includes(activePart) ? activePart : ALL_PARTS;
+  if (activePart === OVERVIEW_TAB || activePart === LEGACY_ALL_PARTS) return OVERVIEW_TAB;
+  return bodyParts.includes(activePart) ? activePart : OVERVIEW_TAB;
 }
 
 export function filterExercises(exercises: readonly Exercise[], activePart: string): Exercise[] {
-  if (activePart === ALL_PARTS) return [...exercises];
+  if (activePart === OVERVIEW_TAB || activePart === LEGACY_ALL_PARTS) return [...exercises];
   return exercises.filter((exercise) => exercise.bodyPart === activePart);
 }
 
@@ -399,6 +683,9 @@ export interface ExerciseDraftInput {
   values: WeightStringValues;
   date: string;
   today: string;
+  feeling?: EffortLevel;
+  reps?: number;
+  setCount?: number;
 }
 
 export type CreateExerciseResult =
@@ -419,6 +706,15 @@ export function createExercise(
   if (!dateCheck.ok) errors.push(dateCheck.error);
   const built = buildLogFields(input.calcType, input.unit, input.values);
   if (!built.ok) errors.push(...built.errors);
+  if (input.feeling !== undefined && !isEffortLevel(input.feeling)) errors.push('体感选项无效');
+  if (input.reps !== undefined) {
+    const repsCheck = validateReps(input.reps);
+    if (!repsCheck.ok) errors.push(repsCheck.error);
+  }
+  const setCount = input.setCount ?? 1;
+  const countCheck = validateSetCount(setCount);
+  if (!countCheck.ok) errors.push(countCheck.error);
+
   if (errors.length > 0 || !built.ok || !nameCheck.ok) {
     return { ok: false, errors: errors.length > 0 ? errors : ['输入无效'] };
   }
@@ -429,6 +725,19 @@ export function createExercise(
     idFactory,
   );
   const log: WorkoutLog = { id: logId, date: input.date, ...built.fields };
+  if (input.feeling !== undefined || input.reps !== undefined || setCount > 1) {
+    const usedIds: string[] = [];
+    const entries: SetEntry[] = [];
+    for (let i = 0; i < setCount; i += 1) {
+      const entryId = createUniqueId('set', usedIds, idFactory);
+      usedIds.push(entryId);
+      const entry: SetEntry = { id: entryId, ...built.fields };
+      if (input.feeling !== undefined) entry.feeling = input.feeling;
+      if (input.reps !== undefined) entry.reps = input.reps;
+      entries.push(entry);
+    }
+    log.entries = entries;
+  }
   const exercise: Exercise = {
     id: exerciseId,
     name: nameCheck.value,
@@ -498,6 +807,9 @@ export interface LogDraftInput {
   today: string;
   /** 用户已在“原值/新值”确认框中确认覆盖目标日已有记录 */
   overwriteExisting?: boolean;
+  feeling?: EffortLevel;
+  reps?: number;
+  setCount?: number;
 }
 
 export type SaveLogResult =
@@ -513,26 +825,69 @@ export function trainingFieldsEqual(a: WorkoutLog, b: WorkoutLog): boolean {
   if (a.date !== b.date || a.calcType !== b.calcType || a.unit !== b.unit) return false;
   if (weightToMilli(a.totalWeight) !== weightToMilli(b.totalWeight)) return false;
   if (a.calcType === 'barbell') {
-    return (
-      weightToMilli(a.baseWeight ?? 0) === weightToMilli(b.baseWeight ?? 0) &&
-      weightToMilli(a.sideWeight ?? 0) === weightToMilli(b.sideWeight ?? 0)
-    );
+    if (
+      weightToMilli(a.baseWeight ?? 0) !== weightToMilli(b.baseWeight ?? 0) ||
+      weightToMilli(a.sideWeight ?? 0) !== weightToMilli(b.sideWeight ?? 0)
+    ) {
+      return false;
+    }
+  } else if (a.calcType === 'dumbbell') {
+    if (weightToMilli(a.sideWeight ?? 0) !== weightToMilli(b.sideWeight ?? 0)) return false;
   }
-  if (a.calcType === 'dumbbell') {
-    return weightToMilli(a.sideWeight ?? 0) === weightToMilli(b.sideWeight ?? 0);
+  const ae = a.entries ?? [];
+  const be = b.entries ?? [];
+  if (ae.length !== be.length) return false;
+  for (let i = 0; i < ae.length; i += 1) {
+    if (
+      ae[i].calcType !== be[i].calcType ||
+      ae[i].unit !== be[i].unit ||
+      weightToMilli(ae[i].totalWeight) !== weightToMilli(be[i].totalWeight) ||
+      (ae[i].baseWeight ?? 0) !== (be[i].baseWeight ?? 0) ||
+      (ae[i].sideWeight ?? 0) !== (be[i].sideWeight ?? 0) ||
+      ae[i].feeling !== be[i].feeling ||
+      ae[i].reps !== be[i].reps
+    ) {
+      return false;
+    }
   }
   return true;
 }
 
 /** 从表单构建一条待写入日志（不含最终 ID 决策） */
-function buildIncomingLog(input: LogDraftInput, id: string): { ok: true; log: WorkoutLog } | { ok: false; errors: string[] } {
+function buildIncomingLog(
+  input: LogDraftInput,
+  id: string,
+  idFactory?: IdFactory,
+): { ok: true; log: WorkoutLog } | { ok: false; errors: string[] } {
   const errors: string[] = [];
   const dateCheck = validateTrainingDate(input.date, input.today);
   if (!dateCheck.ok) errors.push(dateCheck.error);
   const built = buildLogFields(input.calcType, input.unit, input.values);
   if (!built.ok) errors.push(...built.errors);
+  if (input.feeling !== undefined && !isEffortLevel(input.feeling)) errors.push('体感选项无效');
+  if (input.reps !== undefined) {
+    const repsCheck = validateReps(input.reps);
+    if (!repsCheck.ok) errors.push(repsCheck.error);
+  }
+  const setCount = input.setCount ?? 1;
+  const countCheck = validateSetCount(setCount);
+  if (!countCheck.ok) errors.push(countCheck.error);
   if (errors.length > 0 || !built.ok) return { ok: false, errors: errors.length > 0 ? errors : ['输入无效'] };
-  return { ok: true, log: { id, date: input.date, ...built.fields } };
+  const log: WorkoutLog = { id, date: input.date, ...built.fields };
+  if (input.feeling !== undefined || input.reps !== undefined || setCount > 1) {
+    const usedIds: string[] = [];
+    const entries: SetEntry[] = [];
+    for (let i = 0; i < setCount; i += 1) {
+      const entryId = createUniqueId('set', usedIds, idFactory);
+      usedIds.push(entryId);
+      const entry: SetEntry = { id: entryId, ...built.fields };
+      if (input.feeling !== undefined) entry.feeling = input.feeling;
+      if (input.reps !== undefined) entry.reps = input.reps;
+      entries.push(entry);
+    }
+    log.entries = entries;
+  }
+  return { ok: true, log };
 }
 
 function replaceExercise(data: AppData, updated: Exercise): AppData {
@@ -653,9 +1008,253 @@ export type MaintainResult =
   | { status: 'no-logs' }
   | { status: 'not-found' };
 
+export type AppendSetsInput = {
+  exerciseId: string;
+  date: string;
+  calcType: CalcType;
+  unit: string;
+  values: WeightStringValues;
+  today: string;
+  feeling?: EffortLevel;
+  reps?: number;
+  count?: number;
+};
+
+export type AppendSetsResult =
+  | {
+      status: 'saved';
+      data: AppData;
+      log: WorkoutLog;
+      addedEntryIds: string[];
+      totalSetsToday: number;
+      feedbackMessage: string;
+      feedbackTone: 'easy' | 'good' | 'hard' | 'neutral';
+    }
+  | { status: 'error'; errors: string[] };
+
+/** 将单条旧版无 entries 的 WorkoutLog 无损转为第 1 条 SetEntry */
+function legacyLogToEntry(log: WorkoutLog, usedIds: string[], idFactory?: IdFactory): SetEntry {
+  const entryId = createUniqueId('set', usedIds, idFactory);
+  usedIds.push(entryId);
+  const entry: SetEntry = {
+    id: entryId,
+    calcType: log.calcType,
+    unit: log.unit,
+    totalWeight: log.totalWeight,
+  };
+  if (log.calcType === 'barbell') {
+    entry.baseWeight = log.baseWeight;
+    entry.sideWeight = log.sideWeight;
+  } else if (log.calcType === 'dumbbell') {
+    entry.sideWeight = log.sideWeight;
+  }
+  return entry;
+}
+
 /**
- * 今日维持（纯函数）：提交时以传入的本地 today 为准，复制最近有效日志的
- * 类型、配重与单位；今天已有记录时不写入并返回 already-recorded。
+ * 向指定日期追加 1..10 组独立 SetEntry（每条严格代表 1 组，顺序即「第 1 组、第 2 组…」）。
+ * 若目标日为旧版无 entries 的记录，会无损保留为第 1 组后再追加新组，绝不丢数据。
+ */
+export function appendSetsToDay(
+  data: AppData,
+  input: AppendSetsInput,
+  idFactory?: IdFactory,
+): AppendSetsResult {
+  const exercise = data.exercises.find((ex) => ex.id === input.exerciseId);
+  if (!exercise) return { status: 'error', errors: ['动作不存在'] };
+
+  const errors: string[] = [];
+  const dateCheck = validateTrainingDate(input.date, input.today);
+  if (!dateCheck.ok) errors.push(dateCheck.error);
+  const built = buildLogFields(input.calcType, input.unit, input.values);
+  if (!built.ok) errors.push(...built.errors);
+  if (input.feeling !== undefined && !isEffortLevel(input.feeling)) errors.push('体感选项无效');
+  if (input.reps !== undefined) {
+    const repsCheck = validateReps(input.reps);
+    if (!repsCheck.ok) errors.push(repsCheck.error);
+  }
+  const count = input.count ?? 1;
+  const countCheck = validateSetCount(count);
+  if (!countCheck.ok) errors.push(countCheck.error);
+
+  if (errors.length > 0 || !built.ok) {
+    return { status: 'error', errors: errors.length > 0 ? errors : ['输入无效'] };
+  }
+
+  const existing = exercise.logs.find((log) => log.date === input.date);
+  const priorEntries: SetEntry[] = [];
+  const usedEntryIds: string[] = [];
+
+  if (existing) {
+    if (existing.entries && existing.entries.length > 0) {
+      for (const item of existing.entries) {
+        priorEntries.push({ ...item });
+        usedEntryIds.push(item.id);
+      }
+    } else {
+      priorEntries.push(legacyLogToEntry(existing, usedEntryIds, idFactory));
+    }
+  }
+
+  // 智能语境判断：当天之前同重量是否已有「合适」组
+  const newMilli = built.totalMilli;
+  const prevSameWeightGood = priorEntries.some(
+    (entry) =>
+      entry.unit === built.fields.unit &&
+      weightToMilli(entry.totalWeight) === newMilli &&
+      entry.feeling === 'good',
+  );
+
+  const newEntries: SetEntry[] = [];
+  const addedEntryIds: string[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const entryId = createUniqueId('set', usedEntryIds, idFactory);
+    usedEntryIds.push(entryId);
+    addedEntryIds.push(entryId);
+    const entry: SetEntry = { id: entryId, ...built.fields };
+    if (input.feeling !== undefined) entry.feeling = input.feeling;
+    if (input.reps !== undefined) entry.reps = input.reps;
+    newEntries.push(entry);
+  }
+
+  const allEntries = [...priorEntries, ...newEntries];
+  const allLogIds = data.exercises.flatMap((ex) => ex.logs.map((log) => log.id));
+  const baseLog: WorkoutLog = {
+    id: existing ? existing.id : createUniqueId('log', allLogIds, idFactory),
+    date: input.date,
+    ...built.fields,
+    entries: allEntries,
+  };
+  const syncedLog = syncLogRepresentative(baseLog);
+
+  const nextLogs = existing
+    ? exercise.logs.map((log) => (log.id === existing.id ? syncedLog : log))
+    : [...exercise.logs, syncedLog];
+  const nextExercise = withRecomputedDefaults({ ...exercise, logs: nextLogs });
+  const totalSetsToday = allEntries.length;
+
+  const weightText = `${formatWeightMilli(newMilli)} ${built.fields.unit}`;
+  const setLabel = count > 1 ? ` ×${count} 组` : '';
+  let feedbackMessage = `已记 ${weightText}${setLabel}（今日第 ${totalSetsToday} 组）`;
+  let feedbackTone: 'easy' | 'good' | 'hard' | 'neutral' = 'neutral';
+  if (input.feeling === 'easy') {
+    feedbackMessage = `已记 ${weightText} 轻松${setLabel} · 有余力，下一组可适当加点重量`;
+    feedbackTone = 'easy';
+  } else if (input.feeling === 'good') {
+    feedbackMessage = `已记 ${weightText} 合适${setLabel} · 负荷刚好，保持动作质量继续`;
+    feedbackTone = 'good';
+  } else if (input.feeling === 'hard') {
+    feedbackMessage = prevSameWeightGood
+      ? `已记 ${weightText} 吃力${setLabel} · 后程力竭属正常刺激，变形时注意收工`
+      : `已记 ${weightText} 吃力${setLabel} · 偏重了，建议适当减重注意安全`;
+    feedbackTone = 'hard';
+  }
+
+  return {
+    status: 'saved',
+    data: replaceExercise(data, nextExercise),
+    log: syncedLog,
+    addedEntryIds,
+    totalSetsToday,
+    feedbackMessage,
+    feedbackTone,
+  };
+}
+
+export interface UpdateSetEntryInput {
+  exerciseId: string;
+  logId: string;
+  entryId: string;
+  calcType: CalcType;
+  unit: string;
+  values: WeightStringValues;
+  feeling?: EffortLevel;
+  reps?: number;
+}
+
+export type UpdateSetEntryResult =
+  | { ok: true; data: AppData; log: WorkoutLog; entry: SetEntry }
+  | { ok: false; errors: string[] };
+
+/** 原地编辑某一天的单条 SetEntry，并自动重新同步当日主力重量与默认配重 */
+export function updateSetEntry(data: AppData, input: UpdateSetEntryInput): UpdateSetEntryResult {
+  const exercise = data.exercises.find((ex) => ex.id === input.exerciseId);
+  if (!exercise) return { ok: false, errors: ['动作不存在'] };
+  const targetLog = exercise.logs.find((log) => log.id === input.logId);
+  if (!targetLog || !targetLog.entries) return { ok: false, errors: ['要编辑的组记录不存在'] };
+  const targetEntry = targetLog.entries.find((entry) => entry.id === input.entryId);
+  if (!targetEntry) return { ok: false, errors: ['要编辑的组记录不存在'] };
+
+  const errors: string[] = [];
+  const built = buildLogFields(input.calcType, input.unit, input.values);
+  if (!built.ok) errors.push(...built.errors);
+  if (input.feeling !== undefined && !isEffortLevel(input.feeling)) errors.push('体感选项无效');
+  if (input.reps !== undefined) {
+    const repsCheck = validateReps(input.reps);
+    if (!repsCheck.ok) errors.push(repsCheck.error);
+  }
+  if (errors.length > 0 || !built.ok) return { ok: false, errors: errors.length > 0 ? errors : ['输入无效'] };
+
+  const updatedEntry: SetEntry = { id: targetEntry.id, ...built.fields };
+  if (input.feeling !== undefined) updatedEntry.feeling = input.feeling;
+  if (input.reps !== undefined) updatedEntry.reps = input.reps;
+
+  const updatedLog = syncLogRepresentative({
+    ...targetLog,
+    entries: targetLog.entries.map((entry) => (entry.id === targetEntry.id ? updatedEntry : entry)),
+  });
+  const nextExercise = withRecomputedDefaults({
+    ...exercise,
+    logs: exercise.logs.map((log) => (log.id === targetLog.id ? updatedLog : log)),
+  });
+
+  return { ok: true, data: replaceExercise(data, nextExercise), log: updatedLog, entry: updatedEntry };
+}
+
+export type DeleteSetEntriesResult =
+  | { ok: true; data: AppData; removedLog: boolean; remainingEntries: number }
+  | { ok: false; error: string };
+
+/** 删除指定日期的一条或一批 SetEntry；删空后自动移除该日日志（保留动作本身） */
+export function deleteSetEntries(
+  data: AppData,
+  exerciseId: string,
+  logId: string,
+  entryIds: readonly string[],
+): DeleteSetEntriesResult {
+  const exercise = data.exercises.find((ex) => ex.id === exerciseId);
+  if (!exercise) return { ok: false, error: '动作不存在' };
+  const targetLog = exercise.logs.find((log) => log.id === logId);
+  if (!targetLog) return { ok: false, error: '记录不存在' };
+  if (!targetLog.entries || targetLog.entries.length === 0) {
+    return { ok: false, error: '该条记录没有逐组明细' };
+  }
+  const removeSet = new Set(entryIds);
+  const remaining = targetLog.entries.filter((entry) => !removeSet.has(entry.id));
+  if (remaining.length === targetLog.entries.length) {
+    return { ok: false, error: '未找到要删除的组记录' };
+  }
+  if (remaining.length === 0) {
+    const res = deleteLog(data, exerciseId, logId);
+    if (!res.ok) return res;
+    return { ok: true, data: res.data, removedLog: true, remainingEntries: 0 };
+  }
+  const updatedLog = syncLogRepresentative({ ...targetLog, entries: remaining });
+  const nextExercise = withRecomputedDefaults({
+    ...exercise,
+    logs: exercise.logs.map((log) => (log.id === targetLog.id ? updatedLog : log)),
+  });
+  return {
+    ok: true,
+    data: replaceExercise(data, nextExercise),
+    removedLog: false,
+    remainingEntries: remaining.length,
+  };
+}
+
+/**
+ * 快捷维持（纯函数）：保留旧接口兼容测试与单次维持调用。
+ * 提交时以传入的本地 today 为准，复制最近有效日志的类型、配重与单位；今天已有记录时不写入并返回 already-recorded。
  */
 export function quickMaintain(data: AppData, exerciseId: string, today: string, idFactory?: IdFactory): MaintainResult {
   const exercise = data.exercises.find((ex) => ex.id === exerciseId);
@@ -667,6 +1266,7 @@ export function quickMaintain(data: AppData, exerciseId: string, today: string, 
   const allIds = data.exercises.flatMap((ex) => ex.logs.map((log) => log.id));
   const newId = idFactory ? createUniqueId('log', allIds, idFactory) : createUniqueId('log', allIds);
   const copy: WorkoutLog = { ...latest, date: today, id: newId };
+  delete copy.entries;
   const nextExercise = withRecomputedDefaults({ ...exercise, logs: [...exercise.logs, copy] });
   const nextData = replaceExercise(data, nextExercise);
   const derived = deriveExercise(nextExercise, today, data.settings);

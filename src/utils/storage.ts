@@ -1,8 +1,10 @@
 import type {
   AppData,
   CalcType,
+  EffortLevel,
   Exercise,
   ExportBackup,
+  SetEntry,
   Settings,
   Theme,
   WorkoutLog,
@@ -14,14 +16,18 @@ import {
   localToday,
 } from './date';
 import {
-  ALL_PARTS,
   DEFAULT_SETTINGS,
+  LEGACY_ALL_PARTS,
+  OVERVIEW_TAB,
   createInitialData,
+  isEffortLevel,
   resolveActivePart,
+  syncLogRepresentative,
   validateBodyPartName,
   validateExerciseName,
   validateInactivityThreshold,
   validateMaintainThreshold,
+  validateReps,
 } from './workout';
 import {
   isCalcType,
@@ -86,9 +92,11 @@ export function saveTheme(storage: StorageLike, theme: Theme): boolean {
 
 export function loadActivePartRaw(storage: StorageLike): string {
   try {
-    return storage.getItem(ACTIVE_PART_KEY) ?? ALL_PARTS;
+    const raw = storage.getItem(ACTIVE_PART_KEY);
+    if (!raw || raw === LEGACY_ALL_PARTS) return OVERVIEW_TAB;
+    return raw;
   } catch {
-    return ALL_PARTS;
+    return OVERVIEW_TAB;
   }
 }
 
@@ -419,6 +427,158 @@ export function normalizeBackupObject(
             // machine 总重必须大于零（numberToMilli 已拒绝 <=0）
           }
 
+          // 可选逐组明细 entries[] 校验（旧版 V1 无此字段时完全跳过，不伪造）
+          let normalizedEntries: SetEntry[] | undefined;
+          if (log.entries !== undefined) {
+            if (!Array.isArray(log.entries) || log.entries.length === 0) {
+              push(`${logPath}.entries`, `${logLabel}：entries 必须是非空数组`);
+              logOk = false;
+            } else {
+              const entryList: SetEntry[] = [];
+              const entryIds = new Set<string>();
+              log.entries.forEach((rawEntry, entryIndex) => {
+                const entryPath = `${logPath}.entries[${entryIndex}]`;
+                if (!isPlainObject(rawEntry)) {
+                  push(entryPath, `${logLabel}：第 ${entryIndex + 1} 组记录必须是对象`);
+                  logOk = false;
+                  return;
+                }
+                const entryLabel = `${logLabel} 第 ${entryIndex + 1} 组`;
+                let entryOk = true;
+
+                let entryId = '';
+                if (typeof rawEntry.id !== 'string' || rawEntry.id.trim() === '') {
+                  push(`${entryPath}.id`, `${entryLabel}：组 ID 不能为空`);
+                  entryOk = false;
+                } else {
+                  entryId = rawEntry.id;
+                  if (entryIds.has(entryId)) {
+                    push(`${entryPath}.id`, `${entryLabel}：同日组 ID「${entryId}」重复`);
+                    entryOk = false;
+                  } else {
+                    entryIds.add(entryId);
+                  }
+                }
+
+                let entryCalcType: CalcType = 'machine';
+                if (!isCalcType(rawEntry.calcType)) {
+                  push(`${entryPath}.calcType`, `${entryLabel}：计重类型无效`);
+                  entryOk = false;
+                } else {
+                  entryCalcType = rawEntry.calcType;
+                }
+
+                let entryUnit = '';
+                if (typeof rawEntry.unit !== 'string') {
+                  push(`${entryPath}.unit`, `${entryLabel}：单位必须是文本`);
+                  entryOk = false;
+                } else {
+                  entryUnit = normalizeUnit(rawEntry.unit);
+                  if (entryUnit === '') {
+                    push(`${entryPath}.unit`, `${entryLabel}：单位不能为空`);
+                    entryOk = false;
+                  } else if (!isUnitAllowedForType(entryCalcType, entryUnit)) {
+                    push(`${entryPath}.unit`, `${entryLabel}：计重类型不支持单位「${entryUnit}」`);
+                    entryOk = false;
+                  }
+                }
+
+                const entryTotal = numberToMilli(rawEntry.totalWeight, { label: '总重' });
+                if (!entryTotal.ok) {
+                  push(`${entryPath}.totalWeight`, `${entryLabel}：${entryTotal.error}`);
+                  entryOk = false;
+                }
+
+                let entryBaseWeight: number | undefined;
+                let entrySideWeight: number | undefined;
+                if (entryCalcType === 'barbell') {
+                  const baseResult = numberToMilli(rawEntry.baseWeight, { allowZero: true, label: '空杆重量' });
+                  const sideResult = numberToMilli(rawEntry.sideWeight, { allowZero: true, label: '单边重量' });
+                  if (!baseResult.ok) {
+                    push(`${entryPath}.baseWeight`, `${entryLabel}：${baseResult.error}`);
+                    entryOk = false;
+                  }
+                  if (!sideResult.ok) {
+                    push(`${entryPath}.sideWeight`, `${entryLabel}：${sideResult.error}`);
+                    entryOk = false;
+                  }
+                  if (baseResult.ok && sideResult.ok) {
+                    const expected = baseResult.milli + sideResult.milli * 2;
+                    if (entryTotal.ok && expected !== entryTotal.milli) {
+                      push(
+                        `${entryPath}.totalWeight`,
+                        `${entryLabel}：总重 ${rawEntry.totalWeight} 与公式不一致（空杆 ${rawEntry.baseWeight} + 单边 ${rawEntry.sideWeight} × 2 = ${milliToNumber(expected)}）`,
+                      );
+                      entryOk = false;
+                    }
+                    entryBaseWeight = milliToNumber(baseResult.milli);
+                    entrySideWeight = milliToNumber(sideResult.milli);
+                  }
+                } else if (entryCalcType === 'dumbbell') {
+                  const sideResult = numberToMilli(rawEntry.sideWeight, { allowZero: true, label: '单边重量' });
+                  if (!sideResult.ok) {
+                    push(`${entryPath}.sideWeight`, `${entryLabel}：${sideResult.error}`);
+                    entryOk = false;
+                  } else {
+                    const expected = sideResult.milli * 2;
+                    if (entryTotal.ok && expected !== entryTotal.milli) {
+                      push(
+                        `${entryPath}.totalWeight`,
+                        `${entryLabel}：总重 ${rawEntry.totalWeight} 与公式不一致（单边 ${rawEntry.sideWeight} × 2 = ${milliToNumber(expected)}）`,
+                      );
+                      entryOk = false;
+                    }
+                    entrySideWeight = milliToNumber(sideResult.milli);
+                  }
+                }
+
+                let feeling: EffortLevel | undefined;
+                if (rawEntry.feeling !== undefined) {
+                  if (!isEffortLevel(rawEntry.feeling)) {
+                    push(`${entryPath}.feeling`, `${entryLabel}：体感必须是 easy / good / hard`);
+                    entryOk = false;
+                  } else {
+                    feeling = rawEntry.feeling;
+                  }
+                }
+
+                let reps: number | undefined;
+                if (rawEntry.reps !== undefined) {
+                  const repsCheck = validateReps(rawEntry.reps);
+                  if (!repsCheck.ok) {
+                    push(`${entryPath}.reps`, `${entryLabel}：${repsCheck.error}`);
+                    entryOk = false;
+                  } else {
+                    reps = repsCheck.value;
+                  }
+                }
+
+                if (entryOk && entryTotal.ok) {
+                  const normalizedEntry: SetEntry = {
+                    id: entryId,
+                    calcType: entryCalcType,
+                    unit: entryUnit,
+                    totalWeight: milliToNumber(entryTotal.milli),
+                  };
+                  if (entryCalcType === 'barbell') {
+                    normalizedEntry.baseWeight = entryBaseWeight;
+                    normalizedEntry.sideWeight = entrySideWeight;
+                  } else if (entryCalcType === 'dumbbell') {
+                    normalizedEntry.sideWeight = entrySideWeight;
+                  }
+                  if (feeling !== undefined) normalizedEntry.feeling = feeling;
+                  if (reps !== undefined) normalizedEntry.reps = reps;
+                  entryList.push(normalizedEntry);
+                } else {
+                  logOk = false;
+                }
+              });
+              if (logOk && entryList.length > 0) {
+                normalizedEntries = entryList;
+              }
+            }
+          }
+
           if (logOk && total.ok && date !== '') {
             const normalizedLog: WorkoutLog = {
               id: logId,
@@ -433,8 +593,13 @@ export function normalizeBackupObject(
             } else if (calcType === 'dumbbell') {
               normalizedLog.sideWeight = sideWeight;
             }
-            // machine 不保留 baseWeight / sideWeight，确保切换类型后无无关字段
-            logs.push(normalizedLog);
+            if (normalizedEntries !== undefined) {
+              normalizedLog.entries = normalizedEntries;
+              logs.push(syncLogRepresentative(normalizedLog));
+            } else {
+              // 旧版无 entries 日志保持原结构，不附加多余字段
+              logs.push(normalizedLog);
+            }
           }
         });
       }
@@ -583,7 +748,11 @@ export function buildExportBackup(data: AppData, theme: Theme, now: Date = new D
     bodyParts: [...data.bodyParts],
     exercises: data.exercises.map((ex) => ({
       ...ex,
-      logs: ex.logs.map((log) => ({ ...log })),
+      logs: ex.logs.map((log) =>
+        log.entries !== undefined
+          ? { ...log, entries: log.entries.map((entry) => ({ ...entry })) }
+          : { ...log },
+      ),
     })),
   };
 }
