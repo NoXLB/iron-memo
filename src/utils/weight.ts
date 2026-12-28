@@ -120,6 +120,16 @@ export interface WeightStringValues {
   sideWeight?: string;
 }
 
+/** 从已校验的配重还原输入值，保留杠铃空杆和单边重量。 */
+export function weightToInputs(source: BuiltLogFields): WeightStringValues {
+  const format = (value: number) => formatWeightMilli(weightToMilli(value));
+  if (source.calcType === 'machine') return { weight: format(source.totalWeight) };
+  const sideWeight = format(source.sideWeight ?? 0);
+  return source.calcType === 'barbell'
+    ? { baseWeight: format(source.baseWeight ?? 0), sideWeight }
+    : { sideWeight };
+}
+
 /**
  * 表单/写入共用：校验单位与各分项，以千分之一整数计算总重。
  * 只输出当前计重类型相关的分项字段，切换类型后不保留无关字段。

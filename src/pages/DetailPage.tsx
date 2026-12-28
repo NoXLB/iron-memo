@@ -8,11 +8,10 @@ import {
   Pencil,
   Plus,
   RefreshCw,
-  SlidersHorizontal,
   Trash2,
   TriangleAlert,
 } from 'lucide-react';
-import type { CalcType, DerivedExercise, EffortLevel, Exercise, SetEntry, WorkoutLog } from '../types';
+import type { DerivedExercise, EffortLevel, Exercise, SetEntry, WorkoutLog } from '../types';
 import {
   CALC_TYPE_LABELS,
   formatSignedWeight,
@@ -20,7 +19,6 @@ import {
   formulaCompact,
   formulaLong,
   weightToMilli,
-  type WeightStringValues,
 } from '../utils/weight';
 import {
   EFFORT_LABELS,
@@ -31,16 +29,8 @@ import {
 } from '../utils/workout';
 import { TrendChart } from '../components/TrendChart';
 import { ConfirmDialog } from '../components/Sheet';
+import { QuickLogBar, type QuickLogProps } from '../components/QuickLogBar';
 import { MOTION } from '../constants/motion';
-
-export interface QuickLogSetDraft {
-  calcType: CalcType;
-  unit: string;
-  values: WeightStringValues;
-  feeling: EffortLevel;
-  count: number;
-  reps?: number;
-}
 
 interface DetailPageProps {
   exercise: Exercise | null;
@@ -49,29 +39,12 @@ interface DetailPageProps {
   onBack: () => void;
   onEditAction: () => void;
   onDeleteAction: () => void;
-  onQuickLogSet: (draft: QuickLogSetDraft) => Promise<{ ok: boolean; message: string }>;
-  onOpenUpdate: () => void;
+  onQuickLogSet: QuickLogProps['onRecord'];
+  previewDate: QuickLogProps['previewDate'];
   onEditLog: (log: WorkoutLog) => void;
   onEditEntry: (log: WorkoutLog, entry: SetEntry, setNumber: number) => void;
   onDeleteLog: (log: WorkoutLog) => Promise<{ ok: boolean; message: string }>;
   onDeleteEntry: (log: WorkoutLog, entry: SetEntry) => Promise<{ ok: boolean; message: string }>;
-}
-
-function sourceToValues(source: Pick<WorkoutLog, 'calcType' | 'totalWeight' | 'baseWeight' | 'sideWeight'>): WeightStringValues {
-  if (source.calcType === 'barbell') {
-    return {
-      baseWeight: formatWeightMilli(weightToMilli(source.baseWeight ?? 0)),
-      sideWeight: formatWeightMilli(weightToMilli(source.sideWeight ?? 0)),
-    };
-  }
-  if (source.calcType === 'dumbbell') {
-    return {
-      sideWeight: formatWeightMilli(weightToMilli(source.sideWeight ?? 0)),
-    };
-  }
-  return {
-    weight: formatWeightMilli(weightToMilli(source.totalWeight)),
-  };
 }
 
 function feelingTextClass(feeling: EffortLevel | null | undefined): string {
@@ -88,9 +61,6 @@ function feelingBadgeClass(feeling: EffortLevel | null | undefined): string {
   return 'bg-subtle text-secondary';
 }
 
-const SET_COUNT_OPTIONS = [1, 2, 3, 4, 5] as const;
-const REPS_PRESETS = ['', '8', '10', '12'] as const;
-
 /**
  * 动作详情页：
  * 1) 顶部导航与动作信息头
@@ -98,7 +68,7 @@ const REPS_PRESETS = ['', '8', '10', '12'] as const;
  * 3) 今日明细（方案 B：严格按「第 1 组、第 2 组…」逐条顺序展开）
  * 4) 进阶趋势
  * 5) 阶段历史时间线（展开每日后同样逐组顺序展示）
- * 6) 底部固定操作栏（紧凑控制条 + 轻松/合适/吃力三按钮直记 + 可选快捷组数/次数）
+ * 6) 底部固定操作栏（待记录预览、参数调整与体感直记）
  */
 export function DetailPage({
   exercise,
@@ -108,7 +78,7 @@ export function DetailPage({
   onEditAction,
   onDeleteAction,
   onQuickLogSet,
-  onOpenUpdate,
+  previewDate,
   onEditLog,
   onEditEntry,
   onDeleteLog,
@@ -117,10 +87,6 @@ export function DetailPage({
   const reduce = useReducedMotion();
   const [menuOpen, setMenuOpen] = useState(false);
   const [expanded, setExpanded] = useState<Set<number>>(() => new Set());
-  const [loggingFeel, setLoggingFeel] = useState<EffortLevel | null>(null);
-  const [quickSetCount, setQuickSetCount] = useState<number>(1);
-  const [quickRepsText, setQuickRepsText] = useState<string>('');
-  const [showQuickOptions, setShowQuickOptions] = useState<boolean>(false);
   const [actionError, setActionError] = useState('');
   const [pendingDeleteAction, setPendingDeleteAction] = useState(false);
   const [pendingDeleteLog, setPendingDeleteLog] = useState<WorkoutLog | null>(null);
@@ -130,10 +96,9 @@ export function DetailPage({
     setNumber: number;
   } | null>(null);
   const [busyDelete, setBusyDelete] = useState(false);
-  const loggingRef = useRef(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const actionBarRef = useRef<HTMLDivElement>(null);
-  const [actionBarHeight, setActionBarHeight] = useState(118);
+  const [actionBarHeight, setActionBarHeight] = useState(123);
 
   // 菜单点击外部关闭
   useEffect(() => {
@@ -144,20 +109,23 @@ export function DetailPage({
     return () => document.removeEventListener('mousedown', onPointerDown);
   }, []);
 
-  // 底部栏实际高度（含快捷选项展开与安全区）变化时，更新滚动区留白
+  // 底部栏实际高度（含换行、错误提示与安全区）变化时，更新滚动区留白
   useEffect(() => {
     const el = actionBarRef.current;
     if (!el) return;
-    const measure = () => setActionBarHeight(el.getBoundingClientRect().height || 118);
+    const measure = () => setActionBarHeight(el.getBoundingClientRect().height || 123);
     measure();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+    observer?.observe(el);
     const vv = window.visualViewport;
     vv?.addEventListener('resize', measure);
     window.addEventListener('resize', measure);
     return () => {
+      observer?.disconnect();
       vv?.removeEventListener('resize', measure);
       window.removeEventListener('resize', measure);
     };
-  }, [exercise?.id, showQuickOptions, derived?.hasLogs]);
+  }, [exercise?.id]);
 
   // 切换动作时重置展开与快捷选项
   useEffect(() => {
@@ -165,9 +133,6 @@ export function DetailPage({
     setExpanded(new Set(stages.length > 0 ? [stages[stages.length - 1].index] : []));
     setMenuOpen(false);
     setActionError('');
-    setQuickSetCount(1);
-    setQuickRepsText('');
-    setShowQuickOptions(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [exercise?.id]);
 
@@ -237,26 +202,8 @@ export function DetailPage({
 
   const todayLog = exercise.logs.find((log) => log.date === today) ?? null;
 
-  // 底部直记默认沿用今天最后一组配重；若今天未记或无 entries 则沿用 lastLog
-  const activeWeightSource: Pick<WorkoutLog, 'calcType' | 'unit' | 'totalWeight' | 'baseWeight' | 'sideWeight'> | null =
-    todayLog?.entries && todayLog.entries.length > 0
-      ? todayLog.entries[todayLog.entries.length - 1]
-      : lastLog;
-
-  const activeWeightLabel = activeWeightSource
-    ? `${formatWeightMilli(weightToMilli(activeWeightSource.totalWeight))} ${activeWeightSource.unit}`
-    : '';
-
   const repFeeling = todaySummary?.representative.feeling ?? lastDaySummary?.representative.feeling ?? null;
   const repTotalMilli = currentStage?.totalMilli ?? 0;
-
-  const parsedQuickReps = (() => {
-    const trimmed = quickRepsText.trim();
-    if (!trimmed) return undefined;
-    if (!/^\d+$/.test(trimmed)) return NaN;
-    const n = Number(trimmed);
-    return Number.isSafeInteger(n) && n >= 1 ? n : NaN;
-  })();
 
   function toggleStage(index: number) {
     setExpanded((prev) => {
@@ -265,36 +212,6 @@ export function DetailPage({
       else next.add(index);
       return next;
     });
-  }
-
-  async function handleQuickFeel(feeling: EffortLevel) {
-    if (!activeWeightSource || loggingRef.current) return;
-    if (Number.isNaN(parsedQuickReps)) {
-      setActionError('单组次数请填写大于等于 1 的整数，或留空');
-      return;
-    }
-    loggingRef.current = true;
-    setLoggingFeel(feeling);
-    setActionError('');
-    try {
-      const result = await onQuickLogSet({
-        calcType: activeWeightSource.calcType,
-        unit: activeWeightSource.unit,
-        values: sourceToValues(activeWeightSource),
-        feeling,
-        count: quickSetCount,
-        reps: parsedQuickReps,
-      });
-      if (!result.ok) {
-        setActionError(result.message);
-        return;
-      }
-      // 每次记录完成后立即复位组数为 ×1，防止下次误点批量追加
-      setQuickSetCount(1);
-    } finally {
-      loggingRef.current = false;
-      setLoggingFeel(null);
-    }
   }
 
   async function handleRequestDeleteEntry(log: WorkoutLog, entry: SetEntry, setNumber: number) {
@@ -565,7 +482,7 @@ export function DetailPage({
               <div className="py-3" data-testid="detail-unrecorded">
                 <p className="text-primary text-[20px] font-semibold tracking-tight">未记录</p>
                 <p className="text-secondary mt-1.5 text-[12px] leading-relaxed">
-                  还没有任何训练日志。动作已保留，使用底部的「记录首次重量」录入第一条。
+                  先在下方设置重量，再点选体感记录第一组。
                 </p>
                 <p className="text-muted mt-2 text-[11px]">
                   默认类型与单位：{CALC_TYPE_LABELS[exercise.defaultCalcType]} · {exercise.defaultUnit}
@@ -946,164 +863,14 @@ export function DetailPage({
           </section>
         </main>
 
-        {/* 6. 底部固定操作栏（大拇指热区） */}
-        <div
-          ref={actionBarRef}
-          className="bg-scrim border-subtle fixed bottom-0 left-0 right-0 z-30 mx-auto w-full max-w-[440px] border-t backdrop-blur-md"
-          style={{ paddingBottom: 'calc(10px + env(safe-area-inset-bottom))' }}
-          data-testid="detail-action-bar"
-        >
-          {!hasLogs ? (
-            <div className="px-4 pt-3">
-              <button
-                type="button"
-                onClick={onOpenUpdate}
-                data-testid="update-weight-button"
-                className="btn-primary flex h-12 w-full items-center justify-center gap-1.5 rounded-xl text-[14px] font-semibold"
-              >
-                <Plus size={16} strokeWidth={2.2} aria-hidden="true" />
-                记录首次重量
-              </button>
-            </div>
-          ) : (
-            <div className="space-y-2 px-3.5 pt-2.5">
-              {/* 顶部轻量控制条：当前配重 + 换重量 + 可选组数/次数折叠 */}
-              <div className="flex items-center justify-between gap-2 text-[12px]">
-                <div className="flex min-w-0 items-center gap-2">
-                  <span className="text-secondary truncate tabular-nums">
-                    记入 <strong className="text-primary font-semibold">{activeWeightLabel}</strong>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={onOpenUpdate}
-                    data-testid="update-weight-button"
-                    className="bg-subtle text-primary card-press inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium leading-none"
-                  >
-                    <Pencil size={11} strokeWidth={1.9} aria-hidden="true" />
-                    换重量
-                  </button>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => setShowQuickOptions((v) => !v)}
-                  aria-expanded={showQuickOptions}
-                  data-testid="toggle-quick-options"
-                  className={`card-press inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium leading-none tabular-nums ${
-                    showQuickOptions || quickSetCount > 1 || quickRepsText.trim() !== ''
-                      ? 'bg-accent text-accent'
-                      : 'bg-subtle text-secondary'
-                  }`}
-                >
-                  <SlidersHorizontal size={11} strokeWidth={1.9} aria-hidden="true" />
-                  ×{quickSetCount}
-                  {quickRepsText.trim() !== '' ? ` · ${quickRepsText.trim()}次` : ''}
-                </button>
-              </div>
-
-              {/* 可选快捷组数 & 单组次数展开条 */}
-              <AnimatePresence initial={false}>
-                {showQuickOptions ? (
-                  <motion.div
-                    initial={{ height: 0, opacity: 0 }}
-                    animate={{ height: 'auto', opacity: 1 }}
-                    exit={{ height: 0, opacity: 0 }}
-                    transition={reduce ? { duration: 0.01 } : MOTION.snappy}
-                    className="overflow-hidden"
-                    data-testid="quick-options-panel"
-                  >
-                    <div className="bg-surface border-subtle space-y-2 rounded-xl border p-2.5 text-[11px]">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-secondary shrink-0 font-medium">一次记几组</span>
-                        <div className="flex items-center gap-1">
-                          {SET_COUNT_OPTIONS.map((n) => (
-                            <button
-                              key={n}
-                              type="button"
-                              onClick={() => setQuickSetCount(n)}
-                              data-testid={`quick-set-count-${n}`}
-                              className={`h-7 min-w-[34px] rounded-lg px-2 font-medium tabular-nums transition-colors ${
-                                quickSetCount === n
-                                  ? 'bg-accent text-accent'
-                                  : 'bg-subtle text-secondary'
-                              }`}
-                            >
-                              ×{n}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-secondary shrink-0 font-medium">单组次数(选填)</span>
-                        <div className="flex min-w-0 items-center gap-1">
-                          {REPS_PRESETS.map((preset) => (
-                            <button
-                              key={preset || 'none'}
-                              type="button"
-                              onClick={() => setQuickRepsText(preset)}
-                              className={`h-7 rounded-lg px-2 font-medium tabular-nums transition-colors ${
-                                quickRepsText === preset
-                                  ? 'bg-accent text-accent'
-                                  : 'bg-subtle text-secondary'
-                              }`}
-                            >
-                              {preset === '' ? '不填' : `${preset}`}
-                            </button>
-                          ))}
-                          <input
-                            type="number"
-                            inputMode="numeric"
-                            min={1}
-                            step={1}
-                            value={quickRepsText}
-                            onChange={(e) => setQuickRepsText(e.target.value)}
-                            placeholder="自定义"
-                            aria-label="单组次数"
-                            className="bg-subtle text-primary h-7 w-14 rounded-lg px-1.5 text-center text-[16px] tabular-nums focus:outline-none sm:text-[12px]"
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  </motion.div>
-                ) : null}
-              </AnimatePresence>
-
-              {/* 轻松 / 合适 / 吃力 三个直记大拇指按钮 */}
-              <div className="grid grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  disabled={loggingFeel !== null}
-                  onClick={() => void handleQuickFeel('easy')}
-                  data-testid="feel-btn-easy"
-                  className="bg-surface border-subtle card-press flex h-12 flex-col items-center justify-center rounded-xl border leading-tight disabled:opacity-60"
-                >
-                  <span className="text-green text-[13px] font-semibold">轻松</span>
-                  <span className="text-muted text-[10px]">有余力</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={loggingFeel !== null}
-                  onClick={() => void handleQuickFeel('good')}
-                  data-testid="feel-btn-good"
-                  className="btn-primary flex h-12 flex-col items-center justify-center rounded-xl leading-tight disabled:opacity-60"
-                >
-                  <span className="text-[13px] font-semibold">合适</span>
-                  <span className="text-[10px] opacity-80">主力正好</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={loggingFeel !== null}
-                  onClick={() => void handleQuickFeel('hard')}
-                  data-testid="feel-btn-hard"
-                  className="bg-surface border-subtle card-press flex h-12 flex-col items-center justify-center rounded-xl border leading-tight disabled:opacity-60"
-                >
-                  <span className="text-danger text-[13px] font-semibold">吃力</span>
-                  <span className="text-muted text-[10px]">近变形</span>
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
+        <QuickLogBar
+          barRef={actionBarRef}
+          exercise={exercise}
+          today={today}
+          source={todayLog?.entries?.at(-1) ?? lastLog}
+          onRecord={onQuickLogSet}
+          previewDate={previewDate}
+        />
       </div>
 
       {/* 删除整个动作确认 */}

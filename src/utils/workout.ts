@@ -1150,6 +1150,11 @@ export function appendSetsToDay(
     feedbackTone = 'hard';
   }
 
+  if (input.date !== input.today) {
+    const feeling = input.feeling ? ' · ' + EFFORT_LABELS[input.feeling] : '';
+    feedbackMessage = `已补录 ${input.date} · ${weightText} × ${count} 组${feeling}`;
+  }
+
   return {
     status: 'saved',
     data: replaceExercise(data, nextExercise),

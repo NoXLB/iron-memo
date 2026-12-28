@@ -9,7 +9,6 @@ export interface ToastAction {
 }
 
 export interface ToastState {
-  id: number;
   message: string;
   action?: ToastAction;
   durationMs?: number;
@@ -36,10 +35,10 @@ export function Toast({ toast, onDismiss }: ToastProps) {
       aria-live="polite"
       aria-atomic="true"
     >
+      {/* 连续记组时原位更换消息，避免旧的撤销按钮在退出动画中仍可点击。 */}
       <AnimatePresence>
         {toast ? (
           <motion.div
-            key={toast.id}
             role="status"
             data-testid="toast"
             className="btn-primary pointer-events-auto flex max-w-[400px] items-center gap-2 rounded-full px-4 py-2 text-[12px] font-medium"

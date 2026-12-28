@@ -27,6 +27,7 @@ import {
   deleteSetEntries as deleteSetEntriesPure,
   deriveExercise,
   resolveActivePart,
+  simulateLogDraft,
   updateSettings,
 } from './utils/workout';
 import { deriveTrainingOverview } from './utils/status';
@@ -34,18 +35,18 @@ import { localToday, msUntilNextLocalMidnight } from './utils/date';
 import { applyThemeToDocument, prefersDarkScheme, subscribeStorageSync } from './utils/theme';
 import { HOME_HASH, exerciseHash, parseHash, type Route } from './utils/route';
 import { HomePage } from './pages/HomePage';
-import { DetailPage, type QuickLogSetDraft } from './pages/DetailPage';
+import { DetailPage } from './pages/DetailPage';
+import type { QuickLogSetDraft } from './components/QuickLogBar';
 import { Sheet } from './components/Sheet';
 import { Toast, type ToastAction, type ToastState } from './components/Toast';
 import { BackupPanel } from './components/BackupPanel';
 import { EditActionForm, LogForm, type LogCommitInfo, type PartChangeInfo } from './components/LogForm';
-import { CALC_TYPE_LABELS } from './utils/weight';
+import { CALC_TYPE_LABELS, weightToInputs } from './utils/weight';
 import { useCloudBackup } from './hooks/useCloudBackup';
 
 type SheetState =
   | { type: 'settings' }
   | { type: 'create'; presetPart?: string }
-  | { type: 'update' }
   | { type: 'edit-log'; logId: string }
   | { type: 'edit-entry'; logId: string; entryId: string; setNumber: number }
   | { type: 'edit-action' }
@@ -89,11 +90,9 @@ export default function App() {
   activePartRef.current = activePart;
   const todayRef = useRef(today);
   todayRef.current = today;
-  const toastIdRef = useRef(0);
 
   const notify = useCallback((message: string, action?: ToastAction, durationMs?: number) => {
-    toastIdRef.current += 1;
-    setToast({ id: toastIdRef.current, message, action, durationMs });
+    setToast({ message, action, durationMs });
   }, []);
 
   const dismissToast = useCallback(() => setToast(null), []);
@@ -316,9 +315,10 @@ export default function App() {
         todayRef.current = todayNow;
         setToday(todayNow);
       }
+      if (currentRoute.id !== draft.exerciseId) return { ok: false, message: '动作已切换，请重新选择' };
       const result = appendSetsToDay(dataRef.current, {
-        exerciseId: currentRoute.id,
-        date: todayNow,
+        exerciseId: draft.exerciseId,
+        date: draft.date ?? todayNow,
         calcType: draft.calcType,
         unit: draft.unit,
         values: draft.values,
@@ -402,13 +402,6 @@ export default function App() {
           saveActivePart(storage, info.bodyPart);
         }
         notify(`已添加动作「${exercise?.name ?? ''}」`);
-      } else if (info.outcome === 'appended' && info.addedEntryIds && info.addedEntryIds.length > 0) {
-        const msg = info.feedbackMessage ?? '已追加今日记录';
-        const addedIds = info.addedEntryIds;
-        notify(msg, {
-          label: '撤销',
-          onClick: () => handleUndoAddedEntries(info.exerciseId, info.logId, addedIds),
-        });
       } else if (exercise) {
         const derived = deriveExercise(exercise, todayNow, nextData.settings);
         const stage = derived.currentStage;
@@ -427,7 +420,7 @@ export default function App() {
       setSheet(null);
       return true;
     },
-    [handleUndoAddedEntries, notify, persistData],
+    [notify, persistData],
   );
 
   const handlePartsChange = useCallback(
@@ -637,20 +630,6 @@ export default function App() {
         onDone={() => undefined}
       />
     );
-  } else if (sheet?.type === 'update' && currentExercise) {
-    sheetTitle = currentExercise.logs.length === 0 ? '记录首次重量' : '更新重量';
-    sheetContent = (
-      <LogForm
-        key={`update-${sheetSeq}-${currentExercise.id}`}
-        data={data}
-        mode="update-weight"
-        exerciseId={currentExercise.id}
-        logId={null}
-        getToday={() => localToday()}
-        onCommit={handleLogCommit}
-        onDone={() => undefined}
-      />
-    );
   } else if (sheet?.type === 'edit-log' && currentExercise) {
     const editingLog = currentExercise.logs.find((log) => log.id === sheet.logId) ?? null;
     sheetTitle = '编辑训练记录';
@@ -736,7 +715,14 @@ export default function App() {
               onEditAction={() => openSheet({ type: 'edit-action' })}
               onDeleteAction={handleDeleteExercise}
               onQuickLogSet={handleQuickLogSet}
-              onOpenUpdate={() => openSheet({ type: 'update' })}
+              previewDate={(date, weight) => simulateLogDraft(data, {
+                exerciseId: route.id,
+                date,
+                today,
+                calcType: weight.calcType,
+                unit: weight.unit,
+                values: weightToInputs(weight),
+              }).summary}
               onEditLog={(log) => openSheet({ type: 'edit-log', logId: log.id })}
               onEditEntry={(log, entry, setNumber) =>
                 openSheet({ type: 'edit-entry', logId: log.id, entryId: entry.id, setNumber })
