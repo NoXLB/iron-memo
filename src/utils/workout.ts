@@ -21,6 +21,7 @@ import {
   validateTrainingDate,
 } from './date';
 import { createUniqueId, type IdFactory } from './id';
+import { cleanUserProfile, validateUserProfile } from './metabolism';
 import {
   buildLogFields,
   formatWeightMilli,
@@ -107,7 +108,13 @@ export function validateInactivityThreshold(value: unknown): ValidationResult {
 export function validateSettings(settings: Settings): ValidationResult {
   const a = validateMaintainThreshold(settings.maintainAlertThreshold);
   if (!a.ok) return a;
-  return validateInactivityThreshold(settings.inactivityThresholdDays);
+  const b = validateInactivityThreshold(settings.inactivityThresholdDays);
+  if (!b.ok) return b;
+  if (settings.profile !== undefined) {
+    const p = validateUserProfile(settings.profile);
+    if (!p.ok) return { ok: false, error: p.error };
+  }
+  return { ok: true };
 }
 
 export function validateExerciseName(raw: unknown): { ok: true; value: string } | { ok: false; error: string } {
@@ -229,6 +236,7 @@ export function deriveDayRepresentative(entries: readonly SetEntry[]): DayRepres
 
   interface Bucket {
     key: string;
+    calcType: CalcType;
     totalMilli: number;
     unit: string;
     count: number;
@@ -241,7 +249,7 @@ export function deriveDayRepresentative(entries: readonly SetEntry[]): DayRepres
   const buckets = new Map<string, Bucket>();
   pool.forEach((entry, index) => {
     const milli = weightToMilli(entry.totalWeight);
-    const key = `${entry.unit}\0${milli}`;
+    const key = `${entry.calcType}\0${entry.unit}\0${milli}`;
     const existing = buckets.get(key);
     if (existing) {
       existing.count += 1;
@@ -252,6 +260,7 @@ export function deriveDayRepresentative(entries: readonly SetEntry[]): DayRepres
     } else {
       buckets.set(key, {
         key,
+        calcType: entry.calcType,
         totalMilli: milli,
         unit: entry.unit,
         count: 1,
@@ -267,6 +276,7 @@ export function deriveDayRepresentative(entries: readonly SetEntry[]): DayRepres
     if (b.count !== a.count) return b.count - a.count;
     if (a.unit === b.unit && b.totalMilli !== a.totalMilli) return b.totalMilli - a.totalMilli;
     if (b.hardCount !== a.hardCount) return b.hardCount - a.hardCount;
+    if (a.calcType !== b.calcType) return a.calcType < b.calcType ? -1 : 1;
     return b.latestIndex - a.latestIndex;
   });
 
@@ -405,12 +415,12 @@ export function deriveExercise(exercise: Exercise, today: string, settings: Sett
   const todaySummary = todayLog ? deriveDaySummary(todayLog) : null;
   const lastDaySummary = lastLog ? deriveDaySummary(lastLog) : null;
 
-  // 同单位历史最高重量（PR）
+  // 同计重方式、同单位的历史最高主力
   let prMilli: number | null = null;
   let prRatio: number | null = null;
   if (currentStage) {
     for (const log of sortedLogs) {
-      if (log.unit === currentStage.unit) {
+      if (log.unit === currentStage.unit && log.calcType === lastLog?.calcType) {
         const milli = weightToMilli(log.totalWeight);
         if (prMilli === null || milli > prMilli) prMilli = milli;
       }
@@ -655,12 +665,15 @@ export function deleteBodyPart(data: AppData, name: string): BodyPartMutationRes
 export function updateSettings(data: AppData, settings: Settings): AppData {
   const check = validateSettings(settings);
   if (!check.ok) throw new Error(check.error);
+  const profile = cleanUserProfile(settings.profile);
+  const nextSettings: Settings = {
+    maintainAlertThreshold: settings.maintainAlertThreshold,
+    inactivityThresholdDays: settings.inactivityThresholdDays,
+  };
+  if (profile) nextSettings.profile = profile;
   return {
     ...data,
-    settings: {
-      maintainAlertThreshold: settings.maintainAlertThreshold,
-      inactivityThresholdDays: settings.inactivityThresholdDays,
-    },
+    settings: nextSettings,
   };
 }
 
@@ -845,7 +858,8 @@ export function trainingFieldsEqual(a: WorkoutLog, b: WorkoutLog): boolean {
       (ae[i].baseWeight ?? 0) !== (be[i].baseWeight ?? 0) ||
       (ae[i].sideWeight ?? 0) !== (be[i].sideWeight ?? 0) ||
       ae[i].feeling !== be[i].feeling ||
-      ae[i].reps !== be[i].reps
+      ae[i].reps !== be[i].reps ||
+      (ae[i].legacyOrigin ?? false) !== (be[i].legacyOrigin ?? false)
     ) {
       return false;
     }
@@ -1032,7 +1046,7 @@ export type AppendSetsResult =
     }
   | { status: 'error'; errors: string[] };
 
-/** 将单条旧版无 entries 的 WorkoutLog 无损转为第 1 条 SetEntry */
+/** 将单条旧版无 entries 的 WorkoutLog 无损转为第 1 条占位 SetEntry（标记 legacyOrigin 以区别于真实补录组） */
 function legacyLogToEntry(log: WorkoutLog, usedIds: string[], idFactory?: IdFactory): SetEntry {
   const entryId = createUniqueId('set', usedIds, idFactory);
   usedIds.push(entryId);
@@ -1041,6 +1055,7 @@ function legacyLogToEntry(log: WorkoutLog, usedIds: string[], idFactory?: IdFact
     calcType: log.calcType,
     unit: log.unit,
     totalWeight: log.totalWeight,
+    legacyOrigin: true,
   };
   if (log.calcType === 'barbell') {
     entry.baseWeight = log.baseWeight;
@@ -1203,6 +1218,7 @@ export function updateSetEntry(data: AppData, input: UpdateSetEntryInput): Updat
   const updatedEntry: SetEntry = { id: targetEntry.id, ...built.fields };
   if (input.feeling !== undefined) updatedEntry.feeling = input.feeling;
   if (input.reps !== undefined) updatedEntry.reps = input.reps;
+  if (targetEntry.legacyOrigin) updatedEntry.legacyOrigin = true;
 
   const updatedLog = syncLogRepresentative({
     ...targetLog,
@@ -1243,6 +1259,33 @@ export function deleteSetEntries(
     const res = deleteLog(data, exerciseId, logId);
     if (!res.ok) return res;
     return { ok: true, data: res.data, removedLog: true, remainingEntries: 0 };
+  }
+  // 若剩余项全部来自旧版未拆组日志的占位组（真实补录组已删光），还原为原始无 entries 旧日志
+  if (remaining.every((entry) => entry.legacyOrigin)) {
+    const legacyEntry = remaining[0];
+    const restoredLog: WorkoutLog = {
+      id: targetLog.id,
+      date: targetLog.date,
+      calcType: legacyEntry.calcType,
+      unit: legacyEntry.unit,
+      totalWeight: legacyEntry.totalWeight,
+    };
+    if (legacyEntry.calcType === 'barbell') {
+      restoredLog.baseWeight = legacyEntry.baseWeight;
+      restoredLog.sideWeight = legacyEntry.sideWeight;
+    } else if (legacyEntry.calcType === 'dumbbell') {
+      restoredLog.sideWeight = legacyEntry.sideWeight;
+    }
+    const nextExercise = withRecomputedDefaults({
+      ...exercise,
+      logs: exercise.logs.map((log) => (log.id === targetLog.id ? restoredLog : log)),
+    });
+    return {
+      ok: true,
+      data: replaceExercise(data, nextExercise),
+      removedLog: false,
+      remainingEntries: 0,
+    };
   }
   const updatedLog = syncLogRepresentative({ ...targetLog, entries: remaining });
   const nextExercise = withRecomputedDefaults({

@@ -25,6 +25,8 @@ npm run e2e:local    # 用系统 Chrome 验证 dist/ 在 /iron-memo/ 子路径�
 ## 文档
 
 - 规范：`IMPLEMENTATION_RULES.md`（最高优先级）、`PRD.md`、`DESIGN_SPEC.md`
+- [多人邮箱登录与每日备份方案](docs/SCF_COS_ABUSE_PREVENTION.md)（每个账号每天最多新增一份云端备份，网页尚未接入）
+- [SCF 后端源码与本地验证](scf/README.md) · [早期腾讯云和个人网盘可行性审查](docs/AUTOMATIC_BACKUP_PLAN.md)
 - 交付报告与逐项验收表：`docs/DELIVERY_REPORT.md`
 - 审查修复记录（高风险数据保护、T11 禁用按钮、低优先级项）：`docs/REVIEW_FIXES.md`
 - 实测截图：`docs/screenshots/`（390×844 双主题、320 窄屏、1440 桌面等）

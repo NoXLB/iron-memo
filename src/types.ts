@@ -19,6 +19,25 @@ export interface SetEntry {
   feeling?: EffortLevel;
   /** 可选单组次数：正整数 >= 1 */
   reps?: number;
+  /** 追加逐组时由旧版无 entries 日志转换出的占位组标记；非真实补录组，删除补记组后据此还原未拆组旧日志 */
+  legacyOrigin?: boolean;
+}
+
+export type Gender = 'male' | 'female';
+
+/** 用户身体与代谢资料（全部可选；保存时至少包含一项才会写入 settings.profile） */
+export interface UserProfile {
+  gender?: Gender;
+  /** 身高 cm，100–230 */
+  heightCm?: number;
+  /** 体重 kg，30–250 */
+  weightKg?: number;
+  /** 年龄（周岁），14–100 整数 */
+  age?: number;
+  /** 选填体脂率 %，4–60；与体重齐全时优先按瘦体重公式估算 */
+  bodyFatPercent?: number;
+  /** 选填外部设备/报告的参考基础代谢（kcal/天），600–4000 整数，仅作对照不覆盖公式 */
+  referenceBmr?: number;
 }
 
 export interface Settings {
@@ -26,6 +45,8 @@ export interface Settings {
   maintainAlertThreshold: number;
   /** 超过多少天未练后隐藏提示，整数且 >= 1，默认 30 */
   inactivityThresholdDays: number;
+  /** 选填身体数据；向后兼容旧版 v1（缺省即未填写） */
+  profile?: UserProfile;
 }
 
 export interface WorkoutLog {

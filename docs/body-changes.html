@@ -1,0 +1,479 @@
+<!doctype html>
+<html lang="zh-CN" class="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>身体变化 · Iron Memo 交互原型</title>
+<style>
+:root{color-scheme:light;--outer:#e4e4e7;--bg:#f4f4f5;--paper:#fff;--hover:#fafafa;--line:#e4e4e7;--mid:#66666f;--ink:#18181b;--action:#18181b;--on:#fff;--danger:#b91c1c;--band:#f4f4f5;--hair:#b4b4ba}
+.dark{color-scheme:dark;--outer:#040405;--bg:#09090b;--paper:#18181b;--hover:#222226;--line:#303035;--mid:#ababB5;--ink:#fafafa;--action:#a3e635;--on:#09090b;--danger:#f87171;--band:#212125;--hair:#666670}
+*{box-sizing:border-box}
+body{margin:0;background:var(--outer);color:var(--ink);font:14px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
+button,input,select{font:inherit;color:inherit;font-variant-numeric:tabular-nums;min-width:0}
+button,summary,select{cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+button{background:none;border:none;display:inline-flex;justify-content:center;align-items:center;gap:5px;font-weight:550;padding:0;min-height:38px;line-height:1.4;transition:background .16s,opacity .16s}
+button:active,summary:active{opacity:.65}
+:focus-visible{outline:2px solid var(--action);outline-offset:2px}
+svg{display:block;flex:none}
+h1,h2,h3,p,ul{margin:0}
+h1{font-size:17px;letter-spacing:-.4px;white-space:nowrap}
+h2{font-size:18px;letter-spacing:-.4px;line-height:1.45;text-wrap:pretty}
+h3{font-size:14px}
+p{line-height:1.65}
+small,.note{font-size:12px;color:var(--mid);font-weight:400}
+.tiny{font-size:11px;color:var(--mid)}
+.grow{flex:1;min-width:0}
+.row,.between{display:flex;align-items:center;gap:8px}
+.between{justify-content:space-between}
+#app{max-width:440px;min-height:100dvh;background:var(--bg);margin:auto;padding-bottom:calc(92px + env(safe-area-inset-bottom))}
+header{position:sticky;top:0;z-index:3;background:var(--bg);border-bottom:1px solid var(--line);padding:env(safe-area-inset-top) 12px 0;min-height:56px;display:flex;align-items:center;gap:8px}
+.icon{width:38px;flex:none;border-radius:50%;background:var(--line)}
+.back{width:36px;margin-left:-8px}
+.right{margin-left:auto}
+.pill{padding:0 11px;border-radius:100px;background:var(--line);font-size:12px;gap:5px}
+.pill span{font-weight:400;color:var(--mid)}
+main{padding:0 14px}
+.controls{margin:12px 0;display:flex;align-items:center;justify-content:space-between;gap:4px}
+.switch{display:flex;background:var(--line);padding:3px;border-radius:11px;gap:2px}
+.switch button{min-height:32px;font-size:13px;padding:0 14px;border-radius:8px;color:var(--mid)}
+.switch [aria-pressed=true]{background:var(--paper);color:var(--ink);box-shadow:0 1px 3px #0001}
+.focus{font-size:13px;gap:4px}
+.panel{margin-bottom:12px;padding:15px;background:var(--paper);border:1px solid var(--line);border-radius:16px}
+.meta{margin-bottom:8px;font-size:12px;color:var(--mid)}
+.link{font-size:12px;color:var(--mid);min-height:32px;font-weight:500;gap:3px}
+.meta .link{margin:-6px 0}
+.lead{margin-top:4px;color:var(--mid);font-size:13px;text-wrap:pretty}
+.rule{border-top:1px solid var(--line);margin-top:13px;padding-top:12px}
+.axis{display:flex;justify-content:space-between;color:var(--mid);font-size:11px;margin:4px 0 0}
+.axis span{display:flex;justify-content:space-between;width:48%}
+.axis.long span{width:auto;gap:5px}
+.axis i{font-style:normal}
+.hint{display:flex;text-align:left;gap:8px;line-height:1.6;font-size:12px;margin-top:6px;background:var(--bg);padding:8px 10px;border-radius:9px;width:100%;font-weight:400;justify-content:space-between}
+.hint svg{color:var(--mid)}
+.moves details{scroll-margin-top:70px}
+.measure{display:block;width:100%;text-align:left;margin-top:12px}
+.measure .row{gap:6px}
+.measure .change{font-size:19px;font-weight:650;letter-spacing:-.45px}
+.change em{font-size:12px;font-weight:500;font-style:normal;letter-spacing:0}
+.scale{width:100%;height:64px;overflow:visible;margin-top:3px}
+.bottomline{margin:11px 0 -3px;line-height:1.5}
+.action{background:var(--action);color:var(--on);font-weight:650}
+.highlight{color:var(--action)}
+.actions{position:fixed;bottom:0;left:50%;transform:translateX(-50%);width:min(440px,100%);padding:10px 14px calc(10px + env(safe-area-inset-bottom));background:var(--paper);border-top:1px solid var(--line);display:flex;gap:10px;z-index:3}
+.btn{background:var(--line);border-radius:12px;min-height:46px;padding:0 16px;font-size:14px}
+.btn.action{background:var(--action)}
+.danger{color:var(--danger)}
+summary{display:flex;align-items:center;gap:6px;list-style:none;font-size:13px;min-height:47px}
+summary::-webkit-details-marker{display:none}
+summary svg:last-child{color:var(--mid);transition:transform .18s}
+details[open]>summary svg:last-child{transform:rotate(90deg)}
+.moves{margin-top:10px}
+.moves details,.split{border-top:1px solid var(--line)}
+.moves details:last-child{margin-bottom:-8px}
+.moveName{flex:1;min-width:60px;font-size:13px;font-weight:550;overflow-wrap:anywhere}
+.tag{min-width:42px;text-align:right;font-size:12px;font-weight:550}
+.evidence{padding:3px 0 13px;font-size:12px;color:var(--mid)}
+.evidence .between{padding:4px 0}
+.evidence b{font-weight:500;color:var(--ink)}
+.evidence p{margin-top:5px}
+.fact{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
+.fact>div{padding:9px;background:var(--bg);border-radius:9px;font-size:12px}
+.fact strong{display:block;font-size:15px;margin:4px 0}
+.empty{text-align:center;padding:18px 8px}
+.empty svg{margin:0 auto 14px}
+.empty p{max-width:260px;margin:7px auto 14px}
+.full{width:100%}
+dialog{position:fixed;inset:auto 0 0;margin:0 auto;width:min(440px,100%);max-width:100%;max-height:92dvh;padding:0 16px calc(16px + env(safe-area-inset-bottom));color:var(--ink);background:var(--paper);border:1px solid var(--line);border-bottom:0;border-radius:20px 20px 0 0;overscroll-behavior:contain}
+dialog::backdrop{background:#0008;backdrop-filter:blur(3px)}
+body:has(dialog[open]){overflow:hidden}
+.head{position:sticky;top:0;padding:14px 0 10px;background:var(--paper);z-index:1}
+.head h2{font-size:16px}
+.head .icon{min-height:36px;width:36px}
+.entry{display:flex;align-items:center;justify-content:space-between;min-height:57px;gap:8px;border-top:1px solid var(--line);text-align:left;font-size:14px;width:100%;padding:8px 0}
+.entry small{display:block;margin-top:2px;line-height:1.55}
+.entry[aria-pressed=true]{color:var(--action)}
+.subhead{font-size:14px;margin:17px 0 5px}
+.formline{display:grid;grid-template-columns:55px 1fr 27px;align-items:center;gap:8px;margin:12px 0}
+input{background:var(--bg);border:1px solid var(--line);padding:10px 12px;border-radius:10px;font-size:16px;width:100%}
+input[type=date]{grid-column:2/-1;height:46px}
+.history{display:grid;grid-template-columns:1.3fr 1fr 1fr 16px;gap:4px;min-height:44px;text-align:right;width:100%;border-top:1px solid var(--line);font-size:13px}
+.history span:first-child{text-align:left}
+.copy{font-size:13px;line-height:1.7;color:var(--mid)}
+#toast{position:fixed;bottom:calc(83px + env(safe-area-inset-bottom));max-width:90%;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--paper);font-size:13px;padding:9px 16px;border-radius:12px;z-index:6;text-align:center;pointer-events:none}
+#toast:empty{display:none}
+.overview{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin:15px 0}
+.overview div+div{padding-left:10px;border-left:1px solid var(--line)}
+.overview b{display:block;font-size:19px;margin-top:4px}
+.overview em{font-size:11px;font-weight:500;font-style:normal}
+@media(min-width:640px){#app{border-inline:1px solid var(--line)}}
+@media(max-width:370px){header{gap:4px;padding-inline:10px}main{padding:0 10px}.panel{padding:12px}.pill{padding:0 8px;font-size:11px}.switch button{padding:0 11px}.note,small{font-size:11px}.measure .change{font-size:17px}.measure .row{gap:4px}.btn{padding:0 12px}.overview b{font-size:16px}.overview div+div{padding-left:6px}.moveName{font-size:12px}.focus{font-size:12px}h2{font-size:17px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<dialog id="sheet" aria-labelledby="sheetTitle"></dialog>
+<div id="toast" role="status"></div>
+<script>
+'use strict';
+// 原型只在内存里使用合成记录，不访问应用数据或任何外部服务。
+const app=document.getElementById('app'),sheet=document.getElementById('sheet'),toast=document.getElementById('toast');
+const paths={
+ back:'M15 18l-6-6 6-6',next:'M9 6l6 6-6 6',down:'M6 9l6 6 6-6',close:'M6 6l12 12M18 6L6 18',
+ plus:'M5 12h14M12 5v14',check:'M5 12l4 4L19 6',history:'M3 12a9 9 0 1 0 2-5.65L3 9m0-5v5h5m4-2v5l3 2',
+ sun:'M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4L19 5',
+ moon:'M20.8 13A9 9 0 1 1 11 3.2 7 7 0 0 0 20.8 13Z',
+ info:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 11v5M12 8h.01',
+ chart:'M3 3v18h18M7 15l4-5 4 2 6-8',target:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0M12 12h.01'
+};
+function icon(key,n=17){return '<svg width="'+n+'" height="'+n+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="'+paths[key]+'"/></svg>'}
+const today='2026-12-29';
+const day=(n)=>new Date(Date.parse(today+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
+const md=d=>d.slice(5).replace('-','/');
+const ago=d=>(Date.parse(d)-Date.parse(today))/86400000;
+const range=(a,b)=>md(day(a))+' – '+md(day(b));
+const suffix={w:'kg',c:'cm'};
+const label={w:'体重',c:'腰围'};
+const fmt=n=>(n/10).toFixed(1);
+const signed=n=>(n>0?'+':n<0?'−':'')+fmt(Math.abs(n));
+const dataCases=[
+ ['腰围下降','体重接近，腰围减少，多项训练改善'],
+ ['增重阶段','体重与腰围都增加，部分动作有进步'],
+ ['表现分化','体重和腰围都下降，部分动作表现走低'],
+ ['偶尔测量','体重可比较，腰围只有两次读数'],
+ ['只记训练','没有身体测量，已有训练日志'],
+ ['初次使用','从一笔体重或腰围开始']
+];
+const goals=[
+ ['综合观察','同时查看身体测量与训练表现'],
+ ['减脂','先看腰围，再核对训练表现'],
+ ['增肌','先看动作进步，再观察腰围和体重'],
+ ['身体重组','同时看腰围和可重复的训练表现'],
+ ['提升力量','先看可比动作的重量和次数'],
+ ['保持状态','留意测量变化和连续两次较低的表现']
+];
+let scenario=0,period=28,goal=0,home=false;
+const sessions=new Map();
+function example(s){
+ const body=new Map();
+ // 偏移量以原型日期为零点，体重和腰围均使用十分之一单位。
+ function put(n,fields){body.set(day(n),{...body.get(day(n)),...fields})}
+ if(s<4){
+   const weights=[752,754,751,753,750,752,751,755,753,753,752,754];
+   const waist=[844,840,828,824];
+   const dates=[-27,-25,-23,-20,-18,-16,-13,-11,-9,-6,-4,-2];
+   for(let i=0;i<9;i++){
+     const start=-89+i*7,base=765-Math.round(i*1.4);
+     [0,2,4].forEach((n,j)=>put(start+n,{w:base+[1,-3,2][j]}));
+     if(s!==3)put(start+1,{c:858-2*i});
+   }
+   dates.forEach((n,i)=>put(n,{w:weights[i]+(i>=6?(s===1?12:s===2?-14:0):0)}));
+   [-26,-19,-12,-5].forEach((n,i)=>{
+     if(s!==3||i===0||i===3)put(n,{c:waist[i]+(s===1&&i>=2?31:0)});
+   });
+ }
+ const moves=[];
+ function add(name,base,reps,loads,dates=[-25,-18,-11,-4],kind='杠铃'){
+   const rows=dates.map((d,i)=>({d,k:loads?.[i]??base,r:reps[i],kind,unit:'kg'}));
+   if(dates.length===4)rows.unshift(...[-87,-80].map((d,i)=>({d,k:base,r:Math.max(1,reps[i]-1),kind,unit:'kg'})));
+   moves.push({name,rows});
+ }
+ if(s!==5){
+   add('卧推',60,s===2?[9,10,7,8]:[8,8,10,10]);
+   add('深蹲',80,[8,8,8,8],s===2?[80,80,75,75]:[80,80,85,85],[-24,-17,-10,-3]);
+   add('高位下拉',45,s===1?[9,10,10,9]:[9,10,11,12],null,[-26,-19,-12,-5],'固定器械');
+   add('哑铃推肩',30,s===2?[9,9,10,8]:[9,9,9,9],null,[-25,-18,-11,-4],'哑铃');
+   add('坐姿划船',50,[10,11],null,[-12,-5],'固定器械');
+   add('杠铃弯举',25,[10,10,null,12],null,[-26,-19,-12,-5]);
+ }
+ return {body,moves};
+}
+function current(){
+ if(!sessions.has(scenario))sessions.set(scenario,example(scenario));
+ return sessions.get(scenario);
+}
+function readings(key){
+ return [...current().body].filter(([date,v])=>ago(date)>-period&&ago(date)<=0&&v[key]!=null)
+   .map(([date,v])=>({d:ago(date),n:v[key]})).sort((a,b)=>a.d-b.d);
+}
+function measure(key){
+ const all=readings(key),first=all.filter(p=>p.d<=14-period),last=all.filter(p=>p.d>=-13);
+ const ready=rows=>rows.length>=(key==='w'?3:2)&&rows.at(-1).d-rows[0].d>=(key==='w'?7:5);
+ function median(rows){
+   const a=rows.map(p=>p.n).sort((a,b)=>a-b);
+   return Math.round((a[(a.length-1)>>1]+a[a.length>>1])/2);
+ }
+ const a=ready(first)?median(first):null,b=ready(last)?median(last):null;
+ const diff=a==null||b==null?null:b-a;
+ const small=key==='w'?Math.abs(diff)*200<a:Math.abs(diff)<10;
+ const dir=diff==null?null:small?0:Math.sign(diff);
+ return {key,all,first,last,a,b,diff,dir,latest:all.at(-1)};
+}
+const statuses={up:'提升',down:'较低',same:'持平',mixed:'交错',skip:'未比较'};
+function compare({name,rows}){
+ const start=1-period,selected=rows.filter(r=>r.d>=start&&r.d<=0);
+ const first=selected.filter(r=>r.d<start+14).slice(-2),last=selected.filter(r=>r.d>=-13).slice(-2);
+ const samples=first.concat(last);
+ let status='skip',why='';
+ if(first.length<2||last.length<2)why='首尾各需两个训练日。';
+ else if(samples.some(r=>!r.r))why='有训练日未填主力组次数。';
+ else if(samples.some(r=>r.kind!==samples[0].kind||r.unit!==samples[0].unit))why='计重方式或单位不同。';
+ else{
+   const above=(x,y)=>x.every(p=>y.every(q=>p.k>=q.k&&p.r>=q.r&&(p.k>q.k||p.r>q.r)));
+   const key=list=>list.map(r=>r.k+'×'+r.r).sort().join('/');
+   if(above(last,first)){status='up';why='末段两次都超过了首段两次。重量和次数至少一项提高，另一项没有降低。'}
+   else if(above(first,last)){status='down';why='末段两次都低于首段两次。请结合当时的训练安排查看。'}
+   else if(key(first)===key(last)){status='same';why='两段记录的重量与次数组合相同。'}
+   else{status='mixed';why='两段表现有交叉，暂时无法判断一致的方向。'}
+ }
+ return {name,first,last,status,why,samples};
+}
+function report(){
+ const items=current().moves.map(compare);
+ const count=s=>items.filter(i=>i.status===s).length;
+ return {w:measure('w'),c:measure('c'),items,up:count('up'),down:count('down'),same:count('same'),mixed:count('mixed'),skip:count('skip'),n:items.length-count('skip')};
+}
+function describe(m){
+ if(m.dir==null)return '';
+ return label[m.key]+(m.dir===0?'变化较小':m.dir>0?'增加了 '+fmt(m.diff)+' '+suffix[m.key]:'减少了 '+fmt(-m.diff)+' '+suffix[m.key]);
+}
+function wording(r){
+ const {w,c,n,up,down,same}=r;
+ const body=[describe(c),describe(w)].filter(Boolean).join('，');
+ const training=n? n+' 个可比动作中，'+[up?up+' 个提升':'',down?down+' 个较低':'',same?same+' 个持平':'',r.mixed?r.mixed+' 个交错':''].filter(Boolean).join('，'):'';
+ let title=body||training||'先记下一次测量',sub=body?training:'';
+ if(!body){
+   if(w.latest||c.latest){
+     title='已记录'+[w.latest?'体重':'',c.latest?'腰围':''].filter(Boolean).join('和');
+     const points=[...w.all,...c.all];
+     const earliest=Math.min(...points.map(p=>p.d));
+     if(earliest>=-13){
+       sub='从 '+md(day(earliest))+' 开始记录。'+(w.latest?'体重每段记 3 天，首末至少相隔 7 天。':'腰围每段记 2 天，首末至少相隔 5 天。')+'满两段后再看变化。';
+     }else sub='先看单次读数，首尾两段的测量还不足以比较。';
+   }else if(n)sub='已有训练对比。只记体重或腰围，也能逐步看到身体变化。';
+   else sub='体重、腰围任选一项。动作表现会从训练记录中自动整理。';
+ }else if(c.dir===null||w.dir===null){
+   sub=(c.dir===null?'腰围':'体重')+'暂缺可比数据。'+(training?training+'。':'');
+ }
+ if(goal&&body){
+   const t=down?down+' 个动作表现较低':up?up+' 个动作表现提升':same===n?'可比动作表现持平':'动作表现交错';
+   if((goal===4||goal===2)&&n){
+     title=goal===2&&up?up+' 个动作表现提升':t;
+     sub=body+'。'+(goal===2&&down?down+' 个动作表现较低。':'');
+   }else if(goal===3&&c.dir!==null&&n){
+     title=describe(c)+'，'+t;sub=(describe(w)||'体重暂缺可比数据')+'。'+(down&&up?'另有 '+up+' 个动作提升。':'');
+   }else if(goal===1){
+     title=describe(c)||'腰围暂缺可比数据';
+     sub=[describe(w),training].filter(Boolean).join('。');
+   }else if(goal===5&&n&&down){title=t;sub=body}
+ }
+ return {title,sub};
+}
+function evidenceLink(r){
+ const {c,w,down}=r;
+ if(!c.latest&&!w.latest)return '';
+ if(c.latest&&c.dir===null)return '<button class="hint" data-read="c">腰围记了 '+c.all.length+' 天，哪些读数可以比较？'+icon('next',15)+'</button>';
+ const m=r.items.find(item=>item.status===(down?'down':'up'));
+ if(!m)return '';
+ let phrase;
+ if(down)phrase=m.name+'末段两次表现都较低，查看当时的训练记录';
+ else if(goal===2&&c.dir===1)phrase='腰围也在增加。查看'+m.name+'的进步来自重量还是次数';
+ else if(m.last[0].k===m.last[1].k&&m.last[0].r===m.last[1].r)phrase=m.name+' '+m.last[0].k+' kg × '+m.last[0].r+' 次，已在末段做到两次';
+ else phrase='查看'+m.name+'前后四次的表现';
+ return '<button class="hint" data-proof="'+r.items.indexOf(m)+'">'+phrase+icon('next',15)+'</button>';
+}
+function plot(m){
+ const vals=m.all.map(p=>p.n),lo=Math.min(...vals),hi=Math.max(...vals);
+ const span=Math.max(hi-lo,m.key==='w'?20:30);
+ const x=d=>4+(d+period-1)*312/(period-1),y=n=>32-(n-(lo+hi)/2)*48/span;
+ let drawing='';
+ const cut=4+13.5*312/(period-1);
+ for(const [left,right] of [[0,cut-2],[322-cut,320]])drawing+='<rect x="'+left+'" y="0" width="'+(right-left)+'" height="64" rx="5" fill="var(--band)"/>';
+ drawing+='<path d="M0 32H320" stroke="var(--hair)" stroke-opacity=".5" stroke-dasharray="2 4"/>';
+ m.all.forEach(({d,n},i)=>{
+   const prev=m.all[i-1];
+   if(prev&&d-prev.d<=8)drawing+='<path d="M'+x(prev.d)+' '+y(prev.n)+'L'+x(d)+' '+y(n)+'" stroke="var(--hair)" stroke-width="1.25" fill="none"/>';
+ });
+ for(const [left,right,n] of [[2,cut-4,m.a],[324-cut,318,m.b]]){
+   if(n!==null)drawing+='<path d="M'+left+' '+y(n)+'H'+right+'" stroke="var(--action)" stroke-linecap="round" stroke-width="2.3"/>';
+ }
+ m.all.forEach(({d,n})=>{
+   drawing+='<circle cx="'+x(d)+'" cy="'+y(n)+'" r="'+(period===28?3.3:2.3)+'" fill="var(--paper)" stroke="var(--ink)" stroke-width="1.5"/>';
+ });
+ return '<svg class="scale" viewBox="0 0 320 64" preserveAspectRatio="none" aria-hidden="true">'+drawing+'</svg>';
+}
+function metric(m){
+ const k=m.key,u=suffix[k];
+ if(!m.latest)return '<button class="between full rule" data-new="'+k+'"><span>'+label[k]+'</span><span class="note row">此期间没有记录 '+icon('plus',15)+'</span></button>';
+ const good=m.diff!==null;
+ const compareText=good?fmt(m.a)+' → '+fmt(m.b)+' '+u:md(day(m.latest.d))+' 最近一次';
+ return '<button class="measure" data-read="'+k+'"><span class="between"><span class="row"><b>'+label[k]+'</b><span class="note">'+compareText+'</span></span>'+
+ '<span class="row"><span class="change">'+(good?signed(m.diff):fmt(m.latest.n))+' <em>'+u+'</em></span>'+icon('next',14)+'</span></span>'+
+ plot(m)+(good?'':'<span class="tiny">只显示读数，点此查看缺少的记录</span>')+'</button>';
+}
+function brief(m){
+ const {first,last,samples}=m;
+ if(m.status==='skip')return m.why.slice(0,-1);
+ const unique=a=>[...new Set(a)].length===1;
+ const part=(rows,k)=>{
+   const a=rows.map(r=>r[k]);
+   return unique(a)?a[0]:Math.min(...a)+'–'+Math.max(...a);
+ }
+ if(unique(samples.map(r=>r.k)))return samples[0].k+' kg　'+part(first,'r')+' → '+part(last,'r')+' 次';
+ if(unique(samples.map(r=>r.r)))return samples[0].r+' 次　'+part(first,'k')+' → '+part(last,'k')+' kg';
+ return '重量与次数均有变化';
+}
+function moveItem(m){
+ const rows=m.samples.map((r,i)=>'<div class="between"><span>'+(i<m.first.length?'首段':'末段')+'　'+md(day(r.d))+'</span><b>'+r.kind+'　'+r.k+' kg × '+(r.r?r.r+' 次':'未填')+'</b></div>').join('');
+ return '<details><summary><span class="moveName">'+m.name+'</span><span class="note">'+brief(m)+'</span><span class="tag '+(m.status==='up'?'highlight':'')+'">'+statuses[m.status]+'</span>'+icon('next',14)+'</summary><div class="evidence">'+rows+'<p>'+m.why+'</p></div></details>';
+}
+function performances(r){
+ if(!r.items.length)return '<section class="panel"><h3>动作表现</h3><p class="note lead">同一动作在首尾两段各练两天，记下主力组次数，就能比较。</p></section>';
+ return '<section class="panel"><div class="between"><h3>动作表现</h3><button class="link" data-do="method">'+r.n+' 个可比 · '+r.skip+' 个未比较 '+icon('info',14)+'</button></div>'+
+ '<div class="moves">'+r.items.filter(m=>m.status!=='skip').map(moveItem).join('')+
+ (r.skip?'<details><summary class="note">为什么有 '+r.skip+' 个动作未比较？'+icon('next',14)+'</summary><div class="evidence">'+r.items.filter(m=>m.status==='skip').map(m=>'<p><b>'+m.name+'</b>　'+m.why+'</p>').join('')+'</div></details>':'')+'</div></section>';
+}
+function render(){
+ const r=report(),copy=wording(r),has=r.w.latest||r.c.latest;
+ const header='<header>'+(home?'':'<button class="back" data-do="back" aria-label="返回总览">'+icon('back',21)+'</button>')+
+ '<h1>'+(home?'总览':'身体变化')+'</h1><button class="pill right" data-do="cases" aria-label="切换示例"><span>示例</span>'+dataCases[scenario][0]+icon('down',13)+'</button><button class="icon" data-do="theme" aria-label="切换主题">'+icon(document.documentElement.classList.contains('dark')?'sun':'moon',18)+'</button></header>';
+ const focus='<button class="focus" data-do="goals">'+icon('target',16)+goals[goal][0]+icon('down',14)+'</button>';
+ const pair=(start,end)=>'<span><i>'+md(day(start))+'</i>'+(period===90?'–':'')+'<i>'+md(day(end))+'</i></span>';
+ const legend='<div class="axis '+(period===90?'long':'')+'">'+pair(1-period,14-period)+pair(-13,0)+'</div>';
+ const add='<button class="btn action grow" data-new="w">'+(current().body.has(today)?'编辑今天':icon('plus',18)+'记录身体数据')+'</button>';
+ const headerText='<h2>'+copy.title+'</h2>'+(copy.sub?'<p class="lead">'+copy.sub+'</p>':'');
+ const controls='<div class="controls"><div class="switch" aria-label="比较周期">'+[28,90].map(n=>'<button data-period="'+n+'" aria-pressed="'+(n===period)+'">近 '+n+' 天</button>').join('')+'</div>'+focus+'</div>';
+ const body='<section class="panel"><div class="between meta"><span>'+range(1-period,0)+'</span><button class="link" data-do="method">比较依据 '+icon('info',14)+'</button></div>'+
+ (has?headerText+evidenceLink(r)+'<div class="rule between"><span class="note">首尾各 14 天的中位数</span><span class="tiny">○ 实测　<span class="highlight">━ 中位数</span></span></div>'+
+ (goal===2||goal===4||goal===5?metric(r.w)+metric(r.c):metric(r.c)+metric(r.w))+legend:
+ '<div class="empty">'+icon('chart',28)+headerText+'<button class="btn" data-new="w">记一笔</button></div>')+'</section>';
+ let html;
+ if(home){
+   const mini=m=>{
+     const unit=' <em>'+suffix[m.key]+'</em>';
+     const value=m.diff!==null?signed(m.diff)+unit:m.latest?fmt(m.latest.n)+unit:'—';
+     return '<div><small>'+label[m.key]+(m.diff!==null?'变化':m.latest?' '+md(day(m.latest.d)):'')+'</small><b>'+value+'</b></div>';
+   };
+   html='<main><div class="controls"><span class="note">总览中的卡片预览</span>'+focus+'</div><section class="panel"><button class="between full" data-do="back"><h3>身体变化</h3><span class="note row">近 28 天 '+icon('next',16)+'</span></button>'+
+    (has||r.n?'<div class="overview">'+mini(r.w)+mini(r.c)+'<div><small>动作提升</small><b>'+(r.n?r.up+' <em>/ '+r.n+' 个</em>':'—')+'</b></div></div>':'')+
+   '<p>'+copy.title+'</p><div class="row rule"><button class="btn grow" data-do="back">查看详情</button>'+add+'</div></section><p class="note">本卡放在「本周训练」下方，沿用原有的训练复盘入口。</p></main>';
+ }else{
+   html='<main>'+controls+(goal===4&&r.n?performances(r)+body:body+performances(r))+
+    '<p class="tiny" style="text-align:center">交互原型 · 模拟日期 2026/12/29 · 刷新即重置</p></main><footer class="actions"><button class="btn" data-do="history">'+icon('history')+'历史</button>'+add+'</footer>';
+ }
+ app.innerHTML=header+html;
+}
+function modal(title,content){
+ sheet.innerHTML='<div class="head between"><h2 id="sheetTitle">'+title+'</h2><button class="icon" data-do="close" aria-label="关闭">'+icon('close',18)+'</button></div>'+content;
+ if(!sheet.open)sheet.showModal();
+ sheet.scrollTop=0;
+}
+function selectSheet(list,active,type){
+ const isCase=type==='case';
+ modal(isCase?'切换示例':'关注什么',list.map(([name,desc],i)=>'<button class="entry" data-'+type+'="'+i+'" aria-pressed="'+(i===active)+'"><span>'+name+'<small>'+desc+'</small></span>'+(i===active?icon('check',19):'')+'</button>').join('')+
+ '<p class="copy rule">'+(isCase?'所有示例都是虚构记录，各自独立。更改只保留到刷新页面。':'只调整查看顺序和摘要。切换关注点不会改写历史，也不会给身体打分。')+'</p>');
+}
+function method(){
+ modal('比较依据','<h3>同一段时间，分开看三件事</h3><p class="copy">比较 '+range(1-period,14-period)+' 和 '+range(-13,0)+' 的记录。'+(period===90?'中间 62 天只用于查看过程。':'')+' 今天是示例日期 2026/12/29。</p>'+
+ '<h3 class="subhead">体重与腰围</h3><p class="copy">首尾各取 14 天。每段体重至少记录 3 天，首末相隔至少 7 天。腰围至少记录 2 天，首末相隔至少 5 天。先算每段中位数，再相减。点击图表可核对原始记录。</p>'+
+ '<p class="copy subhead">体重变化小于首段的 0.5%，或腰围变化小于 1 cm 时，相应摘要写作「变化较小」。这些是原型的文案规则，实际差值照常显示。两张图纵轴各自缩放。</p>'+
+ '<h3 class="subhead">动作表现</h3><p class="copy">同一动作、计重方式和单位，比较每段最后两个训练日的主力重量和该重量的单组最佳次数。末段两次都超过首段两次才记为提升。重量和次数至少一项增加，另一项不能减少。反向同理。两段成绩组合相同记为持平，其余记为交错。</p>'+
+ '<h3 class="subhead">只描述已有记录</h3><p class="copy">单次新高仍可在训练复盘中看到。这里不据此推算肌肉、脂肪或热量变化。</p>');
+}
+function history(key){
+ const list=[...current().body].filter(([d,v])=>!key||(v[key]!=null&&ago(d)>-period&&ago(d)<=0)).sort((a,b)=>b[0].localeCompare(a[0]));
+ let text='';
+ if(key){
+   const m=measure(key);
+   const box=(a,b,rows,n)=>'<div>'+range(a,b)+'<strong>'+(n===null?'记录不足':fmt(n)+' '+suffix[key])+'</strong><small>'+rows.length+' 天记录'+(rows.length>1?'，跨度 '+(rows.at(-1).d-rows[0].d)+' 天':'')+'</small></div>';
+   text='<div class="fact">'+box(1-period,14-period,m.first,m.a)+box(-13,0,m.last,m.b)+'</div><p class="copy" style="margin-top:10px">'+(key==='w'?'每段至少记 3 天，跨度至少 7 天。':'每段至少记 2 天，跨度至少 5 天。')+'两段都满足后比较中位数。</p>';
+ }
+ text+='<div class="between" style="margin:12px 0"><span class="note">'+(key?'本期':'全部')+'共 '+list.length+' 天，点日期可修改</span><button class="pill" data-new="'+(key||'w')+'">'+icon('plus',14)+'补记</button></div>';
+ text+=list.map(([d,v])=>'<button class="history" data-edit="'+d+'"><span>'+d.replaceAll('-','/')+'</span><span>'+(v.w?fmt(v.w)+' kg':'—')+'</span><span>'+(v.c?fmt(v.c)+' cm':'—')+'</span>'+icon('next',14)+'</button>').join('');
+ modal(key?label[key]+'记录':'身体记录',text);
+}
+let timer;
+function finish(message){
+ sheet.close();render();
+ clearTimeout(timer);toast.textContent=message||'';
+ if(message)timer=setTimeout(()=>toast.textContent='',2400);
+}
+function editor(date,key){
+ const old=current().body.get(date);
+ modal(old?'编辑身体记录':'记录身体数据','<form id="record" novalidate>'+
+ '<label class="formline">日期<input id="date" type="date" required max="'+today+'" value="'+date+'"></label>'+
+ '<p class="note" id="datehint"></p>'+
+ ['w','c'].map(k=>'<label class="formline">'+label[k]+'<input id="'+k+'" type="text" inputmode="decimal" autocomplete="off" placeholder="选填" value="'+(old?.[k]!=null?fmt(old[k]):'')+'"><span class="note">'+suffix[k]+'</span></label>').join('')+
+ '<p class="note">任选一项即可。尽量在相似的时间称重，每次在相同位置自然呼气后量腰围。</p>'+
+ '<p class="note danger" role="alert" id="error" style="margin:8px 0"></p><button class="btn action full" type="submit">保存记录</button>'+
+ (old?'<button type="button" class="danger full" data-remove="'+date+'">删除当天记录</button>':'')+
+ '<p class="tiny" style="text-align:center;margin:8px 0">仅修改本示例，刷新后清除</p></form>');
+ const form=document.getElementById('record'),dateInput=form.querySelector('#date'),err=form.querySelector('#error');
+ const hint=form.querySelector('#datehint');
+ hint.textContent=old?'已载入当天原值。清空一项会移除该项。':'示例今天为 2026/12/29，也可补记过去的日期。';
+ if(old)dateInput.disabled=true;
+ dateInput.onchange=()=>{
+   const conflict=current().body.has(dateInput.value);
+   hint.textContent=conflict?'这一天已有记录，请先打开原记录再编辑。':'只保存你填写的项目。';
+   if(conflict)hint.innerHTML+=' <button type="button" class="link" data-edit="'+dateInput.value+'">打开当天记录 '+icon('next',14)+'</button>';
+ };
+ form.onsubmit=e=>{
+   e.preventDefault();
+   const d=dateInput.value,v={};
+   if(!d||d>today||!/^\d{4}-\d{2}-\d{2}$/.test(d))return err.textContent='请选择有效日期，不能晚于示例今天。';
+   if(!old&&current().body.has(d))return err.textContent='当天已有记录，请打开原记录。';
+   for(const k of ['w','c']){
+     const raw=form.querySelector('#'+k).value.trim();
+     if(!raw)continue;
+     const n=Math.round(Number(raw)*10);
+     if(!/^\d+(\.\d)?$/.test(raw)||n<300||n>2500)return err.textContent=label[k]+'请填写 30–250 '+suffix[k]+'，最多一位小数。';
+     v[k]=n;
+   }
+   if(!Object.keys(v).length)return err.textContent='请至少保留一项数据。';
+   const save=()=>{current().body.set(d,v);finish(md(d)+(ago(d)<=-period?' 已补记，可在历史中查看':' 记录已保存'))};
+   if(old&&['w','c'].some(k=>old[k]!=null&&old[k]!==v[k])){
+     const deltas=['w','c'].filter(k=>old[k]!==v[k]).map(k=>'<p class="copy">'+label[k]+'　'+(old[k]?fmt(old[k])+' '+suffix[k]:'未记')+' → '+(v[k]?fmt(v[k])+' '+suffix[k]:'移除')+'</p>').join('');
+     confirmAction('保存 '+md(d)+' 的修改？',deltas,save);
+   }else save();
+ };
+ if(key)form.querySelector('#'+key).focus({preventScroll:true});
+}
+function confirmAction(title,description,fn,remove=false){
+ const old=Array.from(sheet.childNodes);
+ modal(title,description+'<div class="row rule"><button class="btn grow" id="cancel">取消</button><button class="btn grow '+(remove?'danger':'action')+'" id="confirm">'+(remove?'确认删除':'确认保存')+'</button></div>');
+ sheet.querySelector('#cancel').onclick=()=>{sheet.replaceChildren(...old);sheet.querySelector('input:not(:disabled)')?.focus()};
+ sheet.querySelector('#confirm').onclick=fn;
+ sheet.querySelector('#cancel').focus();
+}
+document.addEventListener('click',event=>{
+ const b=event.target.closest('button');
+ if(!b)return;
+ const d=b.dataset;
+ if(d.period||d.case||d.goal||d.do==='back'){
+   if(d.period)period=Number(d.period);
+   if(d.case){scenario=Number(d.case);period=28}
+   if(d.goal)goal=Number(d.goal);
+   if(d.do==='back'){home=!home;period=28}
+   finish();window.scrollTo(0,0);
+ }else if(d.do==='theme'){document.documentElement.classList.toggle('dark');render()}
+ else if(d.do==='close')sheet.close();
+ else if(d.do==='history')history();
+ else if(d.do==='cases')selectSheet(dataCases,scenario,'case');
+ else if(d.do==='goals')selectSheet(goals,goal,'goal');
+ else if(d.do==='method')method();
+ else if(d.new)editor(today,d.new);
+ else if(d.edit)editor(d.edit);
+ else if(d.read)history(d.read);
+ else if(d.proof){
+   const name=report().items[Number(d.proof)].name;
+   const match=[...document.querySelectorAll('.moveName')].find(el=>el.textContent===name).closest('details');
+   match.open=true;match.querySelector('summary').focus({preventScroll:true});match.scrollIntoView({block:'start'});
+ }
+ else if(d.remove)confirmAction('删除 '+md(d.remove)+' 的记录？','<p class="copy">将移除当天的身体测量。训练日志不受影响。</p>',()=>{
+   current().body.delete(d.remove);finish('当天记录已删除')
+ },true);
+});
+render();
+</script>
+</body>
+</html>

@@ -1,0 +1,19 @@
+{
+  "version": "2.0",
+  "statement": [
+    {
+      "effect": "allow",
+      "action": [
+        "name/cos:GetObject",
+        "name/cos:HeadObject",
+        "name/cos:PutObject",
+        "name/cos:GetBucket"
+      ],
+      "resource": [
+        "qcs::cos:ap-shanghai:uid/1314660396:iron-memo-backup-1314660396/backups/*",
+        "qcs::cos:ap-shanghai:uid/1314660396:iron-memo-backup-1314660396/auth/*",
+        "qcs::cos:ap-shanghai:uid/1314660396:iron-memo-backup-1314660396/*"
+      ]
+    }
+  ]
+}

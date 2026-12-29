@@ -2,6 +2,7 @@ import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { AlertTriangle, ArrowUpDown, Cloud, Dumbbell, Moon, Plus, Sun } from 'lucide-react';
 import type { AppData, DerivedExercise, Theme } from '../types';
 import type { TrainingOverview } from '../utils/status';
+import type { MetabolismSummary } from '../utils/metabolism';
 import type { CloudStatusBadge } from '../hooks/useCloudBackup';
 import { OVERVIEW_TAB, filterExercises } from '../utils/workout';
 import { formatWeightMilli, formulaCompact } from '../utils/weight';
@@ -13,6 +14,7 @@ interface HomePageProps {
   data: AppData;
   derivedMap: Record<string, DerivedExercise>;
   overview: TrainingOverview;
+  metabolism: MetabolismSummary;
   activePart: string;
   theme: Theme;
   storageIssue: string | null;
@@ -22,6 +24,7 @@ interface HomePageProps {
   onDismissStorageIssue: () => void;
   onSelectPart: (part: string) => void;
   onToggleTheme: () => void;
+  onReview: () => void;
   onOpenSettings: () => void;
   onOpenCreate: (part?: string) => void;
   onOpenExercise: (id: string) => void;
@@ -36,6 +39,7 @@ export function HomePage({
   data,
   derivedMap,
   overview,
+  metabolism,
   activePart,
   theme,
   storageIssue,
@@ -45,6 +49,7 @@ export function HomePage({
   onDismissStorageIssue,
   onSelectPart,
   onToggleTheme,
+  onReview,
   onOpenSettings,
   onOpenCreate,
   onOpenExercise,
@@ -236,6 +241,7 @@ export function HomePage({
             >
               已有备份？导入 JSON 数据
             </button>
+            <button type="button" onClick={onReview} className="text-secondary py-3 text-xs">训练复盘</button>
           </section>
         ) : isOverview ? (
           <motion.main
@@ -245,7 +251,10 @@ export function HomePage({
             transition={reduce ? { duration: 0 } : MOTION.fast}
           >
             <OverviewPanel
+              onReview={onReview}
               overview={overview}
+              metabolism={metabolism}
+              onOpenSettings={onOpenSettings}
               onSelectPart={onSelectPart}
               onOpenExercise={onOpenExercise}
             />

@@ -50,6 +50,7 @@ import {
   saveLog,
   showIncreaseHint,
   simulateLogDraft,
+  syncLogRepresentative,
   trainingFieldsEqual,
   updateSetEntry,
   updateSettings,
@@ -58,7 +59,7 @@ import {
   type LogDraftInput,
 } from '../workout';
 import { kgSeries, makeBarbellLog, makeData, makeDumbbellLog, makeExercise, makeLog, TODAY } from '../../test/fixtures';
-import type { AppData, Exercise, WorkoutLog } from '../../types';
+import type { AppData, CalcType, Exercise, SetEntry, WorkoutLog } from '../../types';
 
 const settings = DEFAULT_SETTINGS;
 
@@ -1380,5 +1381,118 @@ describe('多组逐条记录、主力工作重量与体感状态推导', () => {
     const dHard = deriveExercise(hardEx, TODAY, settings);
     expect(dHard.showHint).toBe(false);
     expect(dHard.statusKind).toBe('overload');
+  });
+});
+
+describe('返工回归：同日不同器械主力与旧版未拆组日志追加还原', () => {
+  const eqSet = (calcType: CalcType, totalWeight: number, extra: Partial<SetEntry> = {}): SetEntry => ({
+    id: `${calcType}_${totalWeight}_${Math.random().toString(36).slice(2, 7)}`,
+    calcType,
+    unit: 'kg',
+    totalWeight,
+    feeling: 'good',
+    ...extra,
+  });
+
+  it('固定器械 50kg×3 与杠铃/哑铃 40kg×2 分开计数，调换录入顺序不影响主力', () => {
+    const machine = [eqSet('machine', 50, { reps: 7 }), eqSet('machine', 50, { reps: 7 }), eqSet('machine', 50, { reps: 7 })];
+    const barbell = [eqSet('barbell', 40, { reps: 6, baseWeight: 20, sideWeight: 10 }), eqSet('barbell', 40, { reps: 6, baseWeight: 20, sideWeight: 10 })];
+    const dumbbell = [eqSet('dumbbell', 40, { reps: 9, sideWeight: 20 }), eqSet('dumbbell', 40, { reps: 9, sideWeight: 20 })];
+    const orders = [
+      [...machine, ...barbell, ...dumbbell],
+      [...machine, ...dumbbell, ...barbell],
+      [...barbell, ...machine, ...dumbbell],
+      [...barbell, ...dumbbell, ...machine],
+      [...dumbbell, ...machine, ...barbell],
+      [...dumbbell, ...barbell, ...machine],
+    ];
+    for (const entries of orders) {
+      const rep = deriveDayRepresentative(entries);
+      expect(rep).toMatchObject({ calcType: 'machine', unit: 'kg', totalWeight: 50, feeling: 'good' });
+      const log = syncLogRepresentative(makeLog(TODAY, 40, 'kg', 'dumbbell', { entries }));
+      expect(log).toMatchObject({ calcType: 'machine', totalWeight: 50 });
+    }
+  });
+
+  it('旧版日志追加后快捷撤销或手动删光补记组均还原原未拆组日志，且保留随后其他编辑', () => {
+    const legacy = makeLog('2026-12-15', 60, 'kg', 'machine', { id: 'log_legacy' });
+    const base = makeData([
+      makeExercise(
+        [
+          {
+            ...makeLog('2026-11-17', 45, 'kg', 'machine', { id: 'log_early' }),
+            entries: [{ id: 's_early', calcType: 'machine', unit: 'kg', totalWeight: 45, reps: 8, feeling: 'good' }],
+          },
+          legacy,
+        ],
+        { id: 'ex_a' },
+      ),
+    ]);
+
+    const appended = appendSetsToDay(
+      base,
+      { exerciseId: 'ex_a', date: '2026-12-15', calcType: 'machine', unit: 'kg', values: { weight: '60' }, feeling: 'good', today: TODAY },
+      stableFactory(),
+    );
+    expect(appended.status).toBe('saved');
+    if (appended.status !== 'saved') return;
+    expect(appended.log.entries).toHaveLength(2);
+    expect(appended.log.entries?.[0].legacyOrigin).toBe(true);
+    expect(appended.log.entries?.[1].legacyOrigin).toBeUndefined();
+
+    // 追加第二批，再先撤销第二批：第一批与占位组都保留
+    const second = appendSetsToDay(
+      appended.data,
+      { exerciseId: 'ex_a', date: '2026-12-15', calcType: 'machine', unit: 'kg', values: { weight: '60' }, today: TODAY },
+      stableFactory(),
+    );
+    if (second.status !== 'saved') throw new Error('append failed');
+    const undoSecond = deleteSetEntries(second.data, 'ex_a', second.log.id, second.addedEntryIds);
+    expect(undoSecond.ok).toBe(true);
+    if (!undoSecond.ok) return;
+    expect(undoSecond.data.exercises[0].logs[1].entries).toHaveLength(2);
+
+    // 随后修改另一天日志，再快捷撤销第一次追加：不覆盖随后其他日期的编辑，且还原原始未拆组日志
+    const otherDayEdited = updateSetEntry(undoSecond.data, {
+      exerciseId: 'ex_a',
+      logId: 'log_early',
+      entryId: 's_early',
+      calcType: 'machine',
+      unit: 'kg',
+      values: { weight: '45' },
+      feeling: 'good',
+      reps: 9,
+    });
+    if (!otherDayEdited.ok) throw new Error('edit failed');
+    const undone = deleteSetEntries(otherDayEdited.data, 'ex_a', appended.log.id, appended.addedEntryIds);
+    expect(undone.ok).toBe(true);
+    if (!undone.ok) return;
+    const restored = undone.data.exercises[0].logs.find((l) => l.id === 'log_legacy')!;
+    expect(restored).toEqual(legacy);
+    expect(restored).not.toHaveProperty('entries');
+    expect(undone.data.exercises[0].logs.find((l) => l.id === 'log_early')!.entries?.[0].reps).toBe(9);
+
+    // 手动逐组删除补记组：真实组未删光时保留剩余真实组；删光后还原未拆组旧日志
+    const reAppended = appendSetsToDay(
+      base,
+      { exerciseId: 'ex_a', date: '2026-12-15', calcType: 'machine', unit: 'kg', values: { weight: '60' }, count: 2, today: TODAY },
+      stableFactory(),
+    );
+    if (reAppended.status !== 'saved') throw new Error('append failed');
+    const [idA, idB] = reAppended.addedEntryIds;
+    const delOne = deleteSetEntries(reAppended.data, 'ex_a', reAppended.log.id, [idA]);
+    if (!delOne.ok) throw new Error('delOne failed');
+    expect(delOne.data.exercises[0].logs[1].entries).toHaveLength(2);
+    const delLastReal = deleteSetEntries(delOne.data, 'ex_a', reAppended.log.id, [idB]);
+    if (!delLastReal.ok) throw new Error('delLastReal failed');
+    expect(delLastReal.removedLog).toBe(false);
+    expect(delLastReal.data.exercises[0].logs.find((l) => l.id === 'log_legacy')).toEqual(legacy);
+
+    // 手动删掉占位组本身后，真实补录组作为正式组保留（无次数无体感也保留）
+    const delLegacyPlaceholder = deleteSetEntries(reAppended.data, 'ex_a', reAppended.log.id, [reAppended.log.entries![0].id]);
+    if (!delLegacyPlaceholder.ok) throw new Error('delLegacyPlaceholder failed');
+    const keptEntries = delLegacyPlaceholder.data.exercises[0].logs[1].entries!;
+    expect(keptEntries).toHaveLength(2);
+    expect(keptEntries.every((e) => !e.legacyOrigin)).toBe(true);
   });
 });

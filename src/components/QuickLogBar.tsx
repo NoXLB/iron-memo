@@ -26,14 +26,13 @@ export interface QuickLogProps {
 
 type Sets = { count: number; reps?: number };
 type Draft = Sets & { weight?: BuiltLogFields; date?: string };
-type Panel = 'weight' | 'date' | 'sets';
 const fields = [
-  { key: 'weight', label: '换重量', testId: 'update-weight-button' },
+  { key: 'weight', label: '调整', testId: 'update-weight-button' },
   { key: 'date', label: '日期', testId: 'quick-date-button' },
-  { key: 'sets', label: '组数/次数', testId: 'toggle-quick-options' },
 ] as const;
+type Panel = (typeof fields)[number]['key'];
 
-/** 草稿只属于当前动作。三个抽屉仅回传各自的参数，体感按钮是唯一的记录入口。 */
+/** 重量与组次一起应用到草稿，日期单独调整。只有点选体感才写入记录。 */
 export function QuickLogBar({ barRef, exercise, today, source, onRecord, previewDate }: QuickLogProps) {
   const [draft, setDraft] = useState<Draft>({ count: 1 });
   const [panel, setPanel] = useState<Panel | null>(null);
@@ -151,14 +150,13 @@ export function QuickLogBar({ barRef, exercise, today, source, onRecord, preview
         </div>
       </div>
       {panel === 'weight' && (
-        <WeightSheet exercise={exercise} weight={weight} onCancel={close} onApply={(next) => apply({ weight: next })} />
+        <WeightSheet exercise={exercise} weight={weight} initial={draft} onCancel={close} onApply={apply} />
       )}
       {panel === 'date' && (
         <DateSheet today={today} date={date} exercise={exercise} onCancel={close}
           preview={weight ? (day) => previewDate(day, weight) : undefined}
           onApply={(next) => apply({ date: next === today ? undefined : next })} />
       )}
-      {panel === 'sets' && <SetsSheet initial={draft} onCancel={close} onApply={apply} />}
     </>
   );
 }
@@ -171,14 +169,14 @@ function ParameterSheet({ title, label, onCancel, onSubmit, children }: {
   const [error, setError] = useState('');
   return (
     <Sheet open title={title} onClose={onCancel}>
-      <form noValidate className="space-y-4 pt-1" onChange={() => setError('')}
+      <form noValidate className="space-y-4 pt-1 [@media(max-height:680px)]:space-y-2" onChange={() => setError('')}
         onClickCapture={(event) => {
           if ((event.target as HTMLElement).closest('button[type="button"]')) setError('');
         }}
         onSubmit={(event) => { event.preventDefault(); setError(onSubmit() || ''); }}>
         {children}
         {error && <div className="bg-danger-soft text-danger rounded-xl px-3 py-2 text-[13px]" role="alert">{error}</div>}
-        <div className="grid grid-cols-[1fr_1.8fr] gap-2 text-[14px] font-medium">
+        <div className="bg-surface sticky bottom-0 z-10 grid grid-cols-[1fr_1.8fr] gap-2 text-[14px] font-medium">
           <button type="button" className="btn-secondary h-11 rounded-xl" onClick={onCancel}>取消</button>
           <button type="submit" className="btn-primary h-11 rounded-xl" data-testid="apply-parameter">{label}</button>
         </div>
@@ -187,20 +185,49 @@ function ParameterSheet({ title, label, onCancel, onSubmit, children }: {
   );
 }
 
-function WeightSheet({ weight, exercise, onCancel, onApply }: EditorProps<BuiltLogFields> & {
-  weight: BuiltLogFields | null; exercise: Exercise;
+function WeightSheet({ weight, exercise, initial, onCancel, onApply }: EditorProps<Sets & { weight: BuiltLogFields }> & {
+  weight: BuiltLogFields | null; exercise: Exercise; initial: Sets;
 }) {
   const input = useWeightInput(weight
     ? { calcType: weight.calcType, unit: weight.unit, ...weightToInputs(weight) }
     : { calcType: exercise.defaultCalcType, unit: exercise.defaultUnit });
+  const [count, setCount] = useState(initial.count);
+  const [text, setText] = useState(initial.reps?.toString() ?? '');
+
   return (
-    <ParameterSheet title={weight ? '换重量' : '设置重量'} label="应用重量" onCancel={onCancel}
+    <ParameterSheet title="重量、组数和次数" label="应用" onCancel={onCancel}
       onSubmit={() => {
         if (!input.preview.ok) return input.preview.errors.join('，');
-        onApply(input.preview.fields);
+        let reps: number | undefined;
+        if (text.trim()) {
+          const check = validateReps(Number(text));
+          if (!check.ok || !/^\d+$/.test(text)) return '单组次数请填写大于等于 1 的整数，或留空';
+          reps = check.value;
+        }
+        onApply({ weight: input.preview.fields, count, reps });
       }}>
       <WeightFields input={input} invalid={false} />
       <WeightPreview preview={input.preview} />
+      <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2.5 gap-y-2 text-[12px]" data-testid="quick-options-panel">
+        <span id="quick-count-label" className="text-secondary font-medium">组数</span>
+        <div role="group" aria-labelledby="quick-count-label" className="grid grid-cols-5 gap-1">
+          {[1, 2, 3, 4, 5].map((n) => (
+            <button key={n} type="button" aria-pressed={n === count} className={optionStyle(n === count)}
+              onClick={() => setCount(n)} data-testid={`quick-set-count-${n}`}>{n}</button>
+          ))}
+        </div>
+        <label className="text-secondary font-medium" htmlFor="quick-reps">
+          每组次数<span className="sr-only">（选填）</span>
+        </label>
+        <div className="grid grid-cols-[repeat(4,1fr)_1.6fr] gap-1">
+          {['', '8', '10', '12'].map((n) => (
+            <button key={n} type="button" aria-pressed={n === text} className={optionStyle(n === text)}
+              onClick={() => setText(n)}>{n || '不填'}</button>
+          ))}
+          <input id="quick-reps" type="text" inputMode="numeric" value={text} placeholder="自填"
+            onChange={(e) => setText(e.target.value)} className="input-base min-w-0 px-1 text-center" />
+        </div>
+      </div>
     </ParameterSheet>
   );
 }
@@ -239,41 +266,6 @@ function DateSheet({ date, today, exercise, preview, onCancel, onApply }: Editor
             <p className="mt-1" data-testid="draft-simulation">{preview(value)}</p>
           </details>
         ) : '可补录过去的训练，不能选择未来日期。'}
-      </div>
-    </ParameterSheet>
-  );
-}
-
-function SetsSheet({ initial, onCancel, onApply }: EditorProps<Sets> & { initial: Sets }) {
-  const [count, setCount] = useState(initial.count);
-  const [text, setText] = useState(initial.reps?.toString() ?? '');
-  return (
-    <ParameterSheet title="组数 / 次数" label="确定组数和次数" onCancel={onCancel}
-      onSubmit={() => {
-        if (!text.trim()) return onApply({ count, reps: undefined });
-        const check = validateReps(Number(text));
-        if (!check.ok || !/^\d+$/.test(text)) return '单组次数请填写大于等于 1 的整数，或留空';
-        onApply({ count, reps: check.value });
-      }}>
-      <fieldset data-testid="quick-options-panel">
-        <legend className="text-secondary mb-1.5 text-[12px]">一次记录几组</legend>
-        <div className="grid grid-cols-5 gap-1.5">
-          {[1, 2, 3, 4, 5].map((n) => (
-            <button key={n} type="button" aria-pressed={n === count} className={optionStyle(n === count)}
-              onClick={() => setCount(n)} data-testid={`quick-set-count-${n}`}>{n}</button>
-          ))}
-        </div>
-      </fieldset>
-      <div>
-        <label className="text-secondary mb-1.5 block text-[12px]" htmlFor="quick-reps">每组次数（选填）</label>
-        <div className="grid grid-cols-[repeat(4,1fr)_1.6fr] gap-1.5">
-          {['', '8', '10', '12'].map((n) => (
-            <button key={n} type="button" aria-pressed={n === text} className={optionStyle(n === text)}
-              onClick={() => setText(n)}>{n || '不填'}</button>
-          ))}
-          <input id="quick-reps" type="text" inputMode="numeric" value={text} placeholder="自填"
-            onChange={(e) => setText(e.target.value)} className="input-base min-w-0 px-1 text-center" />
-        </div>
       </div>
     </ParameterSheet>
   );

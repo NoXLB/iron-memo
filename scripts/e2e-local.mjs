@@ -145,7 +145,7 @@ async function seedAndOpen(context, data, theme = 'light', hash = '#/') {
       localStorage.clear();
       localStorage.setItem('fitness_tracker_data_v1', JSON.stringify(data));
       localStorage.setItem('fitness_tracker_theme', theme);
-      localStorage.setItem('fitness_tracker_active_part', '全部');
+      localStorage.setItem('fitness_tracker_active_part', '总览');
     },
     { data, theme },
   );
@@ -173,8 +173,8 @@ async function seedAndOpen(context, data, theme = 'light', hash = '#/') {
   const pills = await page.locator('[data-testid^="part-pill-"]').allTextContents();
   const cardCount = await page.locator('[data-testid^="exercise-card-"]').count();
   const themeClass = await page.evaluate(() => document.documentElement.className);
-  record('子路径 /iron-memo/ 首次打开（空状态、4 个默认部位、零动作、浅色）',
-    emptyVisible && pills.join(',') === '全部,胸,肩,背,腹' && cardCount === 0 && !themeClass.includes('dark') && badResponses.length === 0 && errors.length === 0,
+  record('子路径 /iron-memo/ 首次打开（空状态、总览 + 4 个默认部位、零动作、浅色）',
+    emptyVisible && pills.join(',') === '总览,胸,肩,背,腹' && cardCount === 0 && !themeClass.includes('dark') && badResponses.length === 0 && errors.length === 0,
     `pills=${pills.join('/')}, cards=${cardCount}, badResponses=${badResponses.length}, errors=${errors.length}`);
   await page.screenshot({ path: path.join(outDir, '01-empty-light-390x844.png') });
   await context.close();
@@ -185,7 +185,11 @@ async function seedAndOpen(context, data, theme = 'light', hash = '#/') {
 // ---------------------------------------------------------------------------
 for (const theme of ['light', 'dark']) {
   const context = await newContext({ colorScheme: theme });
-  const { page, errors } = await seedAndOpen(context, makeData(), theme);
+  // 首页默认落在「总览」面板；将 10 个动作放入同一部位并切到该部位 Tab 以验证卡片列表密度
+  const densityData = makeData();
+  densityData.exercises.forEach((ex) => { ex.bodyPart = '胸'; });
+  const { page, errors } = await seedAndOpen(context, densityData, theme);
+  await page.click('[data-testid="part-pill-胸"]');
   await page.waitForSelector('[data-testid^="exercise-card-"]');
   const metrics = await page.evaluate(() => {
     const vh = window.innerHeight;
@@ -266,6 +270,7 @@ for (const theme of ['light', 'dark']) {
   ];
   const context = await newContext({ viewport: { width: 320, height: 568 }, colorScheme: 'dark' });
   const { page, errors } = await seedAndOpen(context, data, 'dark');
+  await page.click('[data-testid="part-pill-胸"]');
   await page.waitForSelector('[data-testid="exercise-card-ex_long"]');
   const m = await page.evaluate(() => {
     const card = document.querySelector('[data-testid="exercise-card-ex_long"]');
@@ -365,9 +370,10 @@ for (const theme of ['light', 'dark']) {
 {
   const context = await newContext({ colorScheme: 'light' });
   const { page, errors } = await seedAndOpen(context, makeData(), 'light');
-  await page.waitForSelector('[data-testid^="exercise-card-"]');
+  await page.waitForSelector('[data-testid="overview-panel"]');
   // 切到“胸”
   await page.click('[data-testid="part-pill-胸"]');
+  await page.waitForSelector('[data-testid="exercise-card-ex_2"]');
   await page.click('[data-testid="exercise-card-ex_2"]');
   await page.waitForSelector('[data-testid="detail-page"]');
   const url = page.url();
@@ -417,7 +423,8 @@ for (const theme of ['light', 'dark']) {
 }
 
 // ---------------------------------------------------------------------------
-// 7. 端到端核心流程：新增动作 → 详情 → 今日维持 → 修改重量覆盖确认 → 撤销 → 未记录 → 重录首重
+// ---------------------------------------------------------------------------
+// 7. 端到端核心流程：新增动作 → 详情 → 编辑配重 → 多组替换覆盖确认 → 删除最后一条 → 未记录 → 重录首重
 // ---------------------------------------------------------------------------
 {
   const context = await newContext({ colorScheme: 'light' });
@@ -437,7 +444,9 @@ for (const theme of ['light', 'dark']) {
   await page.fill('#log-side', '12.5');
   await page.waitForFunction(() => document.querySelector('[data-testid="preview-total"]')?.textContent?.includes('45'));
   const previewText = await page.locator('[data-testid="preview-total"]').textContent();
-  await page.click('[data-testid="submit-log"]');
+  await page.click('[data-testid="form-feel-good"]');
+  await page.waitForSelector('[data-testid="overview-panel"]');
+  await page.click('[data-testid="part-pill-胸"]');
   await page.waitForSelector('[data-testid^="exercise-card-"]');
   const card = page.locator('[data-testid^="exercise-card-"]').first();
   const cardText = await card.textContent();
@@ -446,81 +455,82 @@ for (const theme of ['light', 'dark']) {
     today: await card.getAttribute('data-today'),
     hint: await card.getAttribute('data-hint'),
   };
-  record('E2E：空状态新增杠铃卧推 20+12.5×2 kg → 总重预览 45 kg、卡片显示 45 kg / 20+12.5×2 / 1 次 · 今天，无提示',
-    previewText?.includes('45') === true && cardData.weight === '45' && cardData.today === 'true' && cardData.hint === 'false' && cardText?.includes('20+12.5×2') === true && cardText?.includes('1 次 · 今天') === true && errors.length === 0,
-    JSON.stringify({ previewText, cardData, cardText }));
+  record('E2E：空状态新增杠铃卧推 20+12.5×2 kg（体感合适）→ 总重预览 45 kg、卡片 45 kg 且今日已记录',
+    previewText?.includes('45') === true && cardData.weight === '45' && cardData.today === 'true' && cardData.hint === 'false' && cardText?.includes('45') === true && errors.length === 0,
+    JSON.stringify({ previewText, cardData }));
 
-  // 进入详情，今日已记录 → 修改今日记录 → 覆盖确认
+  // 进入详情，编辑今日记录配重 12.5→15：原位更新并保留原日志 ID
   await card.click();
   await page.waitForSelector('[data-testid="detail-page"]');
-  await page.click('[data-testid="today-recorded-button"]');
-  await page.click('[data-testid="menu-modify-today"]');
+  await page.click('[data-testid="edit-log-2026-12-16"]');
   await page.waitForSelector('[data-testid="bottom-sheet"]');
-  // 编辑既有日志：只改单边重量，直接保存即可原位更新
   await page.fill('#log-side', '15');
   await page.waitForSelector('[data-testid="draft-simulation"]');
   const simText = await page.locator('[data-testid="draft-simulation"]').textContent();
-  await page.click('[data-testid="submit-log"]');
+  await page.click('[data-testid="form-feel-good"]');
   await page.waitForFunction(() => !document.querySelector('[data-testid="bottom-sheet"]'));
   const newTotal = await page.locator('[data-testid="detail-total"]').textContent();
   const logsAfter = await page.evaluate(() => JSON.parse(localStorage.getItem('fitness_tracker_data_v1')).exercises[0].logs);
-  record('E2E：修改今日配重 12.5→15（总重 45→50）通过编辑记录原位更新并保留原日志 ID、仅 1 条日志',
+  record('E2E：修改今日配重 12.5→15（总重 45→50）原位更新并保留原日志 ID',
     newTotal === '50' && logsAfter.length === 1 && logsAfter[0].sideWeight === 15 && logsAfter[0].baseWeight === 20 && logsAfter[0].totalWeight === 50,
     JSON.stringify({ simText, newTotal, logsAfter }));
 
-  // 同一天再次“补录/新增”不同重量 → 展示原值/新值二次确认；先取消再确认覆盖
-  await page.click('[data-testid="update-weight-button"]');
+  // 再快捷记 1 组使今日有 2 组；整日编辑会触发“用 1 组替换 N 组”二次确认：先取消再确认覆盖
+  await page.click('[data-testid="feel-btn-good"]');
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem('fitness_tracker_data_v1')).exercises[0].logs[0].entries?.length === 2);
+  await page.click('[data-testid="edit-log-2026-12-16"]');
   await page.waitForSelector('[data-testid="bottom-sheet"]');
   await page.fill('#log-side', '17.5');
-  await page.waitForSelector('[data-testid="draft-simulation"]');
-  const simOverwrite = await page.locator('[data-testid="draft-simulation"]').textContent();
-  await page.click('[data-testid="submit-log"]');
+  await page.click('[data-testid="form-feel-good"]');
   await page.waitForSelector('[data-testid="confirm-dialog"]');
   const original = await page.locator('[data-testid="overwrite-original"]').textContent();
   const incoming = await page.locator('[data-testid="overwrite-incoming"]').textContent();
   await page.click('[data-testid="confirm-dialog"] button:has-text("取消")');
   await page.waitForFunction(() => !document.querySelector('[data-testid="confirm-dialog"]'));
   const afterCancel = await page.evaluate(() => JSON.parse(localStorage.getItem('fitness_tracker_data_v1')).exercises[0].logs);
-  await page.click('[data-testid="submit-log"]');
+  // 仍在同一编辑抽屉内，再次选择体感触发覆盖确认
+  await page.click('[data-testid="bottom-sheet"] [data-testid="form-feel-good"]');
   await page.waitForSelector('[data-testid="confirm-dialog"]');
   await page.click('[data-testid="confirm-dialog"] button:has-text("确认覆盖")');
   await page.waitForFunction(() => !document.querySelector('[data-testid="bottom-sheet"]'));
   const overwrittenTotal = await page.locator('[data-testid="detail-total"]').textContent();
   const afterOverwrite = await page.evaluate(() => JSON.parse(localStorage.getItem('fitness_tracker_data_v1')).exercises[0].logs);
-  record('E2E：同日新增不同记录展示原值 50 kg / 新值 55 kg；取消不变；确认覆盖后原位更新且日志 ID 与条数不变',
-    afterCancel[0].totalWeight === 50 && overwrittenTotal === '55' && original?.includes('50 kg') === true && incoming?.includes('55 kg') === true && afterOverwrite.length === 1 && afterOverwrite[0].id === logsAfter[0].id && afterOverwrite[0].sideWeight === 17.5 && simOverwrite?.includes('覆盖') === true,
-    JSON.stringify({ simOverwrite, original, incoming, afterCancelTotal: afterCancel[0].totalWeight, overwrittenTotal, afterOverwrite }));
+  record('E2E：2 组日志整日改配重展示原值/新值确认；取消后补记组保留；再次编辑确认覆盖后原位更新为 1 组 55 kg 且 ID 不变',
+    afterCancel.length === 1 && afterCancel[0].entries.length === 2 && afterCancel[0].totalWeight === 50 &&
+    original?.includes('50 kg') === true && incoming?.includes('55 kg') === true &&
+    overwrittenTotal === '55' && afterOverwrite.length === 1 && afterOverwrite[0].id === logsAfter[0].id &&
+    afterOverwrite[0].sideWeight === 17.5 && afterOverwrite[0].entries.length === 1,
+    JSON.stringify({ original, incoming, overwrittenTotal }));
 
-  // 撤销今日记录 → 未记录态
-  await page.click('[data-testid="today-recorded-button"]');
-  await page.click('[data-testid="menu-revoke-today"]');
+  // 删除最后一条日志 → 未记录态
+  await page.click('[data-testid="delete-log-2026-12-16"]');
   await page.waitForSelector('[data-testid="confirm-dialog"]');
-  await page.click('[data-testid="confirm-dialog"] button:has-text("确认撤销")');
+  await page.click('[data-testid="confirm-dialog"] button:has-text("确认删除")');
   await page.waitForSelector('[data-testid="detail-unrecorded"]');
-  const actionText = await page.locator('[data-testid="detail-action-bar"]').textContent();
-  const unrecordedMaintainDisabled = await page.locator('[data-testid="maintain-button"]').isDisabled();
-  const unrecordedMaintainText = await page.locator('[data-testid="maintain-button"]').textContent();
-  const storedAfterRevoke = await page.evaluate(() => JSON.parse(localStorage.getItem('fitness_tracker_data_v1')).exercises[0]);
+  const storedAfterDelete = await page.evaluate(() => JSON.parse(localStorage.getItem('fitness_tracker_data_v1')).exercises[0]);
   await page.screenshot({ path: path.join(outDir, '05-detail-unrecorded-light-390x844.png') });
-  record('E2E：撤销最后一条日志 → 动作保留并进入未记录态（禁用“今日维持”，左侧提供“记录首次重量”；无趋势/提示/绿点、默认类型单位保留）',
-    actionText?.includes('记录首次重量') === true && unrecordedMaintainDisabled === true && unrecordedMaintainText?.includes('今日维持') === true && storedAfterRevoke.logs.length === 0 && storedAfterRevoke.defaultCalcType === 'barbell' && storedAfterRevoke.defaultUnit === 'kg' && (await page.locator('[data-testid="history-empty"]').count()) === 1 && (await page.locator('[data-testid="trend-chart"]').count()) === 0,
-    JSON.stringify({ actionText, unrecordedMaintainDisabled, unrecordedMaintainText, stored: { logs: storedAfterRevoke.logs.length, defaultCalcType: storedAfterRevoke.defaultCalcType, defaultUnit: storedAfterRevoke.defaultUnit } }));
+  record('E2E：删除最后一条日志 → 动作保留并进入未记录态（无历史、无趋势图、默认类型单位保留）',
+    storedAfterDelete.logs.length === 0 && storedAfterDelete.defaultCalcType === 'barbell' && storedAfterDelete.defaultUnit === 'kg' &&
+    (await page.locator('[data-testid="history-empty"]').count()) === 1 && (await page.locator('[data-testid="trend-chart"]').count()) === 0,
+    JSON.stringify({ stored: { logs: storedAfterDelete.logs.length, defaultCalcType: storedAfterDelete.defaultCalcType } }));
 
-  // 重录首重：未记录态点击“记录首次重量”打开录入抽屉；提交后动作从“未记录”变为 1 次、今日已记录
+  // 通过快捷记组栏设置重量后重录首重
   await page.click('[data-testid="update-weight-button"]');
   await page.waitForSelector('[data-testid="bottom-sheet"]');
-  // 动作保留的是默认类型/单位（杠铃/kg），重量需重新录入：空杆 20 + 单边 15
   await page.fill('#log-base', '20');
   await page.fill('#log-side', '15');
-  await page.click('[data-testid="submit-log"]');
+  await page.click('[data-testid="apply-parameter"]');
   await page.waitForFunction(() => !document.querySelector('[data-testid="bottom-sheet"]'));
+  await page.click('[data-testid="feel-btn-good"]');
+  await page.waitForSelector('[data-testid="today-set-1"]');
   const countText = await page.locator('[data-testid="detail-count"]').textContent();
-  record('E2E：未记录态点击“记录首次重量”重录 15×2 kg → 1 次、今日已记录', countText?.trim() === '1 次' && (await page.locator('[data-testid="today-recorded-button"]').count()) === 1, `count=${countText}`);
+  record('E2E：未记录态通过快捷记组栏设置 20+15×2 kg 并点「合适」→ 重录首重为 1 次',
+    countText?.trim() === '1 次', `count=${countText}`);
   await context.close();
 }
 
 // ---------------------------------------------------------------------------
-// 8. 端到端：今日维持双击防重 + 跨午夜返回
+// 8. 端到端：快捷记组连点防重（替代已移除的旧「今日维持」双击场景）
 // ---------------------------------------------------------------------------
 {
   const data = makeData();
@@ -537,21 +547,19 @@ for (const theme of ['light', 'dark']) {
   ];
   const context = await newContext({ colorScheme: 'light' });
   const { page, errors } = await seedAndOpen(context, data, 'light', '#/exercise/ex_a');
-  await page.waitForSelector('[data-testid="maintain-button"]');
-  // 快速双击
+  await page.waitForSelector('[data-testid="feel-btn-good"]');
   await page.evaluate(() => {
-    const btn = document.querySelector('[data-testid="maintain-button"]');
+    const btn = document.querySelector('[data-testid="feel-btn-good"]');
     btn.click();
     btn.click();
   });
-  await page.waitForSelector('[data-testid="today-recorded-button"]');
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem('fitness_tracker_data_v1')).exercises[0].logs.length === 4);
   await page.waitForTimeout(300);
   const after = await page.evaluate(() => JSON.parse(localStorage.getItem('fitness_tracker_data_v1')).exercises[0].logs);
   const count = await page.locator('[data-testid="detail-count"]').textContent();
-  const hint = await page.locator('[data-testid="detail-hint"]').count();
-  record('E2E：详情“今日维持”快速双击 → 只新增 1 条（累计 4 条 / 4 次），提示出现，按钮切换为今日已记录',
-    after.length === 4 && after.filter((l) => l.date === '2026-12-16').length === 1 && count?.trim() === '4 次' && hint === 1 && errors.length === 0,
-    JSON.stringify({ logs: after.length, todayLogs: after.filter((l) => l.date === '2026-12-16').length, count, hint }));
+  record('E2E：详情快捷记组快速双击 → 只写入 1 条今日记录（累计 4 条 / 4 次）',
+    after.length === 4 && after.filter((l) => l.date === '2026-12-16').length === 1 && count?.trim() === '4 次' && errors.length === 0,
+    JSON.stringify({ logs: after.length, todayLogs: after.filter((l) => l.date === '2026-12-16').length, count }));
   await page.screenshot({ path: path.join(outDir, '06-detail-today-recorded-light-390x844.png') });
   await context.close();
 }
@@ -562,7 +570,7 @@ for (const theme of ['light', 'dark']) {
 {
   const context = await newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light' });
   const { page } = await seedAndOpen(context, makeData(), 'light');
-  await page.waitForSelector('[data-testid^="exercise-card-"]');
+  await page.waitForSelector('[data-testid="overview-panel"]');
   const m = await page.evaluate(() => {
     const main = document.querySelector('.max-w-\\[440px\\]');
     const r = main.getBoundingClientRect();
@@ -579,7 +587,7 @@ for (const theme of ['light', 'dark']) {
 {
   const context = await newContext({ colorScheme: 'dark' });
   const { page } = await seedAndOpen(context, makeData(), 'dark');
-  await page.waitForSelector('[data-testid^="exercise-card-"]');
+  await page.waitForSelector('[data-testid="overview-panel"]');
   await page.click('button[aria-label="设置与备份"]');
   await page.waitForSelector('[data-testid="bottom-sheet"]');
   await page.screenshot({ path: path.join(outDir, '08-settings-dark-390x844.png') });
@@ -609,6 +617,7 @@ for (const theme of ['light', 'dark']) {
   ];
   const context = await newContext({ colorScheme: 'light' });
   const { page, errors } = await seedAndOpen(context, data, 'light');
+  await page.click('[data-testid="part-pill-胸"]');
   await page.waitForSelector('[data-testid="exercise-card-ex_a"]');
   expectAttr(await page.locator('[data-testid="exercise-card-ex_a"]').getAttribute('data-hint'), 'false', '初始 4 次 / 31 天前默认阈值 30 应隐藏提示');
   await page.click('button[aria-label="设置与备份"]');
@@ -668,7 +677,6 @@ for (const theme of ['light', 'dark']) {
   record('E2E：导入预览分别展示本地(1 动作/4 日志)与待导入(2 动作/3 日志)、阈值 5 次/45 天、主题深色，并提示覆盖不合并',
     localCount === '1' && incomingCount === '2' && incomingLogs === '3' && previewText?.includes('5 次 / 45 天') === true && previewText?.includes('深色') === true && previewText?.includes('覆盖') === true,
     `local=${localCount}, incoming=${incomingCount}/${incomingLogs}`);
-
   // 取消 → 本地不变
   await page.click('[data-testid="import-preview"] button:has-text("取消")');
   await page.waitForFunction(() => !document.querySelector('[data-testid="import-preview"]'));
@@ -690,11 +698,15 @@ for (const theme of ['light', 'dark']) {
   }));
   await page.click('button[aria-label="关闭"]');
   await page.waitForFunction(() => !document.querySelector('[data-testid="bottom-sheet"]'));
-  const importedCard = await page.locator('[data-testid="exercise-card-ex_imp_1"]').count();
+  await page.click('[data-testid="part-pill-胸"]');
+  await page.waitForSelector('[data-testid="exercise-card-ex_imp_1"]');
+  const importedVisible1 = await page.locator('[data-testid="exercise-card-ex_imp_1"]').count();
+  await page.click('[data-testid="part-pill-腹"]');
+  await page.waitForSelector('[data-testid="exercise-card-ex_imp_2"]');
   const importedCard2 = await page.locator('[data-testid="exercise-card-ex_imp_2"]').count();
-  record('E2E：确认导入后本地被替换为 2 个导入动作、阈值 5/45、主题切为深色；导出时间不参与训练日期',
-    afterImport.ids.join(',') === 'ex_imp_1,ex_imp_2' && afterImport.settings.maintainAlertThreshold === 5 && afterImport.settings.inactivityThresholdDays === 45 && afterImport.theme === 'dark' && afterImport.dark === true && importedCard === 1 && importedCard2 === 1 && errors.length === 0,
-    JSON.stringify(afterImport));
+  record('E2E：确认导入后本地被替换为 2 个导入动作（胸/腹各 1）、阈值 5/45、主题切为深色；导出时间不参与训练日期',
+    afterImport.ids.join(',') === 'ex_imp_1,ex_imp_2' && afterImport.settings.maintainAlertThreshold === 5 && afterImport.settings.inactivityThresholdDays === 45 && afterImport.theme === 'dark' && afterImport.dark === true && importedVisible1 === 1 && importedCard2 === 1 && errors.length === 0,
+    JSON.stringify({ afterImport, importedVisible1, importedCard2, errors }));
   fs.unlinkSync(tmpIncoming);
   await context.close();
 }
@@ -721,12 +733,12 @@ for (const theme of ['light', 'dark']) {
     return input.top >= 0 && input.bottom <= window.innerHeight + 0.5;
   });
   await page.evaluate(() => {
-    const btn = document.querySelector('[data-testid="submit-log"]');
+    const btn = document.querySelector('[data-testid="apply-parameter"]');
     btn.scrollIntoView({ block: 'nearest' });
   });
   await page.waitForTimeout(150);
   const submitVisible = await page.evaluate(() => {
-    const btn = document.querySelector('[data-testid="submit-log"]').getBoundingClientRect();
+    const btn = document.querySelector('[data-testid="apply-parameter"]').getBoundingClientRect();
     const sheet = document.querySelector('[data-testid="bottom-sheet"]').getBoundingClientRect();
     const scroller = document.querySelector('[data-testid="bottom-sheet"]').children[1];
     return {
@@ -738,8 +750,8 @@ for (const theme of ['light', 'dark']) {
       inViewport: btn.top >= 0 && btn.bottom <= window.innerHeight + 0.5,
     };
   });
-  record('软键盘模拟（视口高度压至 380）：聚焦输入框保持可见，录入抽屉内部可滚动，保存按钮可滚入可视区域（真实 iOS 软键盘仍为未验证）',
-    inputVisible === true && submitVisible.inViewport === true && submitVisible.sheetBottom <= 380 + 1 && submitVisible.scrolled === true,
+  record('软键盘模拟（视口高度压至 380）：聚焦输入框保持可见，录入抽屉内部可滚动，底部吸底应用按钮保持在可视区域（真实 iOS 软键盘仍为未验证）',
+    inputVisible === true && submitVisible.inViewport === true && submitVisible.sheetBottom <= 380 + 1,
     JSON.stringify({ inputVisible, ...submitVisible }));
   await page.screenshot({ path: path.join(outDir, '11-sheet-keyboard-emulated-light-390x380.png') });
   await context.close();
@@ -762,14 +774,14 @@ for (const theme of ['light', 'dark']) {
   await page.fill('#log-name', '卧推');
   await page.fill('#log-weight', '45');
   await page.fill('#log-date', '2026-12-13');
-  await page.click('[data-testid="submit-log"]');
+  await page.click('[data-testid="form-feel-good"]');
   await page.waitForFunction(() => !document.querySelector('[data-testid="bottom-sheet"]'));
   await page.click('[data-testid="part-pill-背"]');
   await page.click('[data-testid="add-to-part"]');
   await page.waitForSelector('[data-testid="bottom-sheet"]');
   await page.fill('#log-name', '引体向上');
   await page.fill('#log-weight', '30');
-  await page.click('[data-testid="submit-log"]');
+  await page.click('[data-testid="form-feel-good"]');
   await page.waitForFunction(() => !document.querySelector('[data-testid="bottom-sheet"]'));
   // 当前筛选“背”下有 1 个动作（动作 ID 为随机值，按名称定位）
   expectAttr(await page.locator('[data-testid="part-pill-背"]').getAttribute('aria-pressed'), 'true', '新增后应停留在背筛选');
@@ -816,40 +828,47 @@ for (const theme of ['light', 'dark']) {
   await page.click('button[aria-label="关闭"]');
   await page.waitForFunction(() => !document.querySelector('[data-testid="bottom-sheet"]'));
 
-  // 回首页，刷新保留筛选
+  // 回首页并刷新：当前产品首页整页打开默认回到「总览」，但本地持久化的筛选偏好仍为「背部」，手动点回「背部」即可找到原动作
   await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForSelector('[data-testid="overview-panel"]');
+  const storedPartAfterReload = await page.evaluate(() => localStorage.getItem('fitness_tracker_active_part'));
+  await page.click('[data-testid="part-pill-背部"]');
   await page.waitForSelector(`[data-testid="exercise-card-${backId}"]`);
   const pillReloaded = await page.locator('[data-testid^="part-pill-"][aria-pressed="true"]').textContent();
-  record('E2E T17：改名后刷新页面 → 筛选仍为“背部”且原动作仍可找到', pillReloaded === '背部' && (await page.locator(`[data-testid="exercise-card-${backId}"]`).count()) === 1, `pill=${pillReloaded}`);
+  record('E2E T17：改名后刷新首页默认显示总览、持久化筛选偏好为“背部”，切回“背部”后原动作仍可找到', storedPartAfterReload === '背部' && pillReloaded === '背部' && (await page.locator(`[data-testid="exercise-card-${backId}"]`).count()) === 1, `stored=${storedPartAfterReload}, pill=${pillReloaded}`);
 
-  // 切到“全部”，打开卧推详情，通过“更新重量”补录到 12/10、12/13 同重同单位并检查“将记为一次维持”
-  await page.click('[data-testid="part-pill-全部"]');
+  // 切到“胸”，打开卧推详情，通过快捷记组栏「日期」面板补录到 12/07、12/10 并检查“将记为一次维持”模拟
+  await page.click('[data-testid="part-pill-胸"]');
   await page.click(`[data-testid="exercise-card-${chestId}"]`);
   await page.waitForSelector('[data-testid="detail-page"]');
   for (const date of ['2026-12-07', '2026-12-10']) {
-    await page.click('[data-testid="update-weight-button"]');
+    await page.click('[data-testid="quick-date-button"]');
     await page.waitForSelector('[data-testid="bottom-sheet"]');
-    await page.fill('#log-date', date);
-    await page.waitForSelector('[data-testid="draft-simulation"]');
+    await page.fill('[data-testid="quick-date"]', date);
+    await page.waitForSelector('[data-testid="draft-simulation"]', { state: 'attached' });
     const sim = await page.locator('[data-testid="draft-simulation"]').textContent();
     if (!sim?.includes('补录 ' + date)) throw new Error(`补录模拟未显示对应日期 ${date}: ${sim}`);
-    await page.click('[data-testid="submit-log"]');
+    await page.click('[data-testid="apply-parameter"]');
     await page.waitForFunction(() => !document.querySelector('[data-testid="bottom-sheet"]'));
+    await page.click('[data-testid="feel-btn-good"]');
+    await page.waitForFunction((d) => JSON.parse(localStorage.getItem('fitness_tracker_data_v1')).exercises.find((e) => e.name === '卧推').logs.some((l) => l.date === d), date);
   }
-  // 更新沿用最近配重，默认日期为今天。
-  // → 表单副本模拟应提示“将记为一次维持”
-  await page.click('[data-testid="update-weight-button"]');
+  // 日期切回今天并沿用最近配重 45 kg → 日期面板的阶段模拟应提示“将记为一次维持”
+  await page.click('[data-testid="quick-date-button"]');
   await page.waitForSelector('[data-testid="bottom-sheet"]');
-  const defaultDate = await page.inputValue('#log-date');
+  await page.click('button:has-text("今天")');
+  const defaultDate = await page.inputValue('[data-testid="quick-date"]');
   await page.waitForFunction(
     () => document.querySelector('[data-testid="draft-simulation"]')?.textContent?.includes('将记为一次维持') === true,
     undefined,
     { timeout: 5000 },
   );
   const maintSim = await page.locator('[data-testid="draft-simulation"]').textContent();
-  await page.click('[data-testid="submit-log"]');
+  await page.click('[data-testid="apply-parameter"]');
   await page.waitForFunction(() => !document.querySelector('[data-testid="bottom-sheet"]'));
-  record('E2E：补录旧日期展示“补录 YYYY-MM-DD”阶段变化；今天向末尾追加同重同单位 → 表单副本模拟提示“将记为一次维持”（默认日期为今天 ' + defaultDate + '）',
+  await page.click('[data-testid="feel-btn-good"]');
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem('fitness_tracker_data_v1')).exercises.find((e) => e.name === '卧推').logs.length === 4);
+  record('E2E：补录旧日期展示“补录 YYYY-MM-DD”阶段变化；今天同重同单位 → 阶段模拟提示“将记为一次维持”（今天 ' + defaultDate + '）',
     defaultDate === '2026-12-16' && maintSim?.split('将记为一次维持').length === 2,
     `maintSim=${maintSim}`);
   const logs = await page.evaluate(() => JSON.parse(localStorage.getItem('fitness_tracker_data_v1')).exercises.find((e) => e.name === '卧推').logs);
@@ -862,6 +881,129 @@ for (const theme of ['light', 'dark']) {
     logs.length === 4 && cardHint === 'true' && cardSummary?.includes('维持 4 次 · 今天') === true && (await cardCard.locator('[data-testid="today-dot"]').count()) === 1 && (await cardCard.locator('[data-testid="hint-bar"]').count()) === 1,
     JSON.stringify({ logs: logs.length, cardHint, cardSummary }));
   await context.close();
+}
+
+// ---------------------------------------------------------------------------
+// 14. 返工回归：旧版未拆组日志补记撤销与手动删除后还原（刷新后复盘与原始事实一致）
+// ---------------------------------------------------------------------------
+{
+  const legacyFixture = {
+    version: 1,
+    settings: { maintainAlertThreshold: 4, inactivityThresholdDays: 30 },
+    bodyParts: ['胸', '肩', '背'],
+    exercises: [
+      {
+        id: 'ex_legacy', name: '卧推', bodyPart: '胸', defaultUnit: 'kg', defaultCalcType: 'machine', createdAt: '2026-01-01',
+        logs: [
+          { id: 'l_early', date: '2026-11-17', calcType: 'machine', unit: 'kg', totalWeight: 45,
+            entries: [{ id: 's0', calcType: 'machine', unit: 'kg', totalWeight: 45, reps: 8, feeling: 'good' }] },
+          { id: 'l_legacy', date: '2026-12-15', calcType: 'machine', unit: 'kg', totalWeight: 60 },
+        ],
+      },
+    ],
+  };
+  const context = await newContext({ colorScheme: 'light' });
+  const { page, errors } = await seedAndOpen(context, legacyFixture, 'light', '#/exercise/ex_legacy');
+  await page.waitForSelector('[data-testid="detail-page"]');
+  const readLegacyLog = () => page.evaluate(() => JSON.parse(localStorage.getItem('fitness_tracker_data_v1')).exercises[0].logs.find((l) => l.id === 'l_legacy'));
+  const originalLegacy = await readLegacyLog();
+
+  await page.getByRole('button', { name: '动作复盘', exact: true }).click();
+  const exDialog = page.getByRole('dialog', { name: '动作复盘' });
+  await exDialog.waitFor();
+  const exReviewBefore = await exDialog.innerText();
+  await exDialog.getByRole('button', { name: '关闭', exact: true }).click();
+  await exDialog.waitFor({ state: 'detached' });
+
+  // 补记到昨天 → 立即点 Toast「撤销」
+  await page.getByRole('button', { name: '日期', exact: true }).click();
+  await page.getByRole('button', { name: '昨天', exact: true }).click();
+  await page.getByRole('button', { name: '应用日期', exact: true }).click();
+  await page.getByTestId('feel-btn-good').click();
+  await page.getByTestId('toast-action').click();
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForSelector('[data-testid="detail-page"]');
+  const afterUndoStored = await readLegacyLog();
+  await page.getByRole('button', { name: '动作复盘', exact: true }).click();
+  await exDialog.waitFor();
+  const exReviewAfterUndo = await exDialog.innerText();
+  await exDialog.getByRole('button', { name: '关闭', exact: true }).click();
+  await exDialog.waitFor({ state: 'detached' });
+
+  // 训练复盘（周期报告）：1 条未拆组、0 已知组、均值 —、无虚假突破
+  await page.getByTestId('back-button').click();
+  await page.getByTestId('part-pill-总览').click();
+  await page.getByRole('button', { name: '训练复盘', exact: true }).click();
+  const trDialog = page.getByRole('dialog', { name: '训练复盘' });
+  await trDialog.waitFor();
+  const trText = await trDialog.innerText();
+  await trDialog.getByRole('button', { name: '关闭', exact: true }).click();
+  await trDialog.waitFor({ state: 'detached' });
+
+  const undoOk =
+    JSON.stringify(afterUndoStored) === JSON.stringify(originalLegacy) &&
+    exReviewAfterUndo === exReviewBefore &&
+    exReviewAfterUndo.includes('45 kg × 8 次') &&
+    trText.includes('0（1 条未拆组）') && trText.includes('1 条日志未拆组') && !trText.includes('动作突破');
+
+  // 当日旧版未拆组日志手动删除补记组 → 还原未拆组；刷新后仍一致
+  const context2 = await newContext({ colorScheme: 'light' });
+  const todayLegacyFixture = JSON.parse(JSON.stringify(legacyFixture));
+  todayLegacyFixture.exercises[0].logs[1] = { id: 'l_today', date: '2026-12-16', calcType: 'machine', unit: 'kg', totalWeight: 60 };
+  const todayOriginal = { ...todayLegacyFixture.exercises[0].logs[1] };
+  const { page: page2, errors: errors2 } = await seedAndOpen(context2, todayLegacyFixture, 'light', '#/exercise/ex_legacy');
+  await page2.waitForSelector('[data-testid="detail-page"]');
+  await page2.getByTestId('feel-btn-good').click();
+  await page2.getByTestId('today-set-2').waitFor();
+  await page2.getByTestId('delete-today-set-2').click();
+  await page2.getByTestId('today-sets-summary').filter({ hasText: '旧版记录（1 条）' }).waitFor();
+  await page2.reload({ waitUntil: 'networkidle' });
+  const todayAfterManualDelete = await page2.evaluate(() => JSON.parse(localStorage.getItem('fitness_tracker_data_v1')).exercises[0].logs.find((l) => l.id === 'l_today'));
+
+  record('返工回归 1：旧日志补记后快捷撤销与手动删除补记组均还原未拆组，刷新后未拆组数、均值与纪录不污染',
+    undoOk && JSON.stringify(todayAfterManualDelete) === JSON.stringify(todayOriginal) && errors.length === 0 && errors2.length === 0,
+    JSON.stringify({ undoOk, todayRestored: todayAfterManualDelete }));
+
+  await context2.close();
+  await context.close();
+}
+
+// ---------------------------------------------------------------------------
+// 15. 返工回归：同日混用固定器械/杠铃/哑铃，主力分开计数且调换顺序结果一致
+// ---------------------------------------------------------------------------
+{
+  const mkSet = (id, calcType, totalWeight, reps, extra = {}) => ({ id, calcType, unit: 'kg', totalWeight, reps, feeling: 'good', ...extra });
+  const machineSets = [1, 2, 3].map((i) => mkSet('m' + i, 'machine', 50, 7));
+  const barbellSets = [1, 2].map((i) => mkSet('b' + i, 'barbell', 40, 6, { baseWeight: 20, sideWeight: 10 }));
+  const dumbbellSets = [1, 2].map((i) => mkSet('d' + i, 'dumbbell', 40, 9, { sideWeight: 20 }));
+  const results = [];
+  for (const [tag, ordered] of [
+    ['机-杠-哑', [...machineSets, ...barbellSets, ...dumbbellSets]],
+    ['机-哑-杠', [...machineSets, ...dumbbellSets, ...barbellSets]],
+  ]) {
+    const fixture = {
+      version: 1,
+      settings: { maintainAlertThreshold: 4, inactivityThresholdDays: 30 },
+      bodyParts: ['胸', '肩', '背'],
+      exercises: [{
+        id: 'ex_mix', name: '卧推', bodyPart: '胸', defaultUnit: 'kg', defaultCalcType: 'machine', createdAt: '2026-01-01',
+        logs: [{ id: 'l_mix', date: '2026-12-16', calcType: 'machine', unit: 'kg', totalWeight: 50, entries: ordered }],
+      }],
+    };
+    const context = await newContext({ colorScheme: 'light' });
+    const { page, errors } = await seedAndOpen(context, fixture, 'light', '#/exercise/ex_mix');
+    await page.waitForSelector('[data-testid="today-sets-section"]');
+    const badgeCount = await page.getByTestId('today-sets-section').getByText('主力', { exact: true }).count();
+    await page.getByRole('button', { name: '动作复盘', exact: true }).click();
+    const d = page.getByRole('dialog', { name: '动作复盘' });
+    await d.waitFor();
+    const text = await d.innerText();
+    const selectedLabel = await d.locator('select option:checked').textContent();
+    results.push({ tag, ok: badgeCount === 3 && selectedLabel === '固定器械 · 50 kg' && text.includes('最近主力 固定器械 50 kg') && text.includes('3 组 · 轻松 0 / 合适 3') && errors.length === 0, badgeCount, selectedLabel });
+    await context.close();
+  }
+  record('返工回归 2：同日混用器械分开计主力（固定器械 50 kg 3 组标记主力、复盘默认选中），调换杠铃与哑铃顺序结果一致',
+    results.every((r) => r.ok), JSON.stringify(results));
 }
 
 await browser.close();

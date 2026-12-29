@@ -1,13 +1,19 @@
-import { ArrowUp, ChevronRight, RefreshCw, TriangleAlert } from 'lucide-react';
+import { ArrowUp, ChevronRight, Flame, RefreshCw, TriangleAlert } from 'lucide-react';
 import type { TrainingOverview } from '../utils/status';
+import type { MetabolismSummary } from '../utils/metabolism';
 import { EFFORT_LABELS } from '../utils/workout';
 import { formatWeightMilli } from '../utils/weight';
 
 interface OverviewPanelProps {
   overview: TrainingOverview;
+  metabolism: MetabolismSummary;
+  onOpenSettings: () => void;
   onSelectPart: (part: string) => void;
+  onReview: () => void;
   onOpenExercise: (id: string) => void;
 }
+
+const fmtKcal = (value: number) => Math.round(value).toLocaleString('en-US');
 
 /**
  * 首页「总览」面板（替换原「全部」）：
@@ -18,7 +24,10 @@ interface OverviewPanelProps {
  */
 export function OverviewPanel({
   overview,
+  metabolism,
+  onOpenSettings,
   onSelectPart,
+  onReview,
   onOpenExercise,
 }: OverviewPanelProps) {
   const loadColor =
@@ -116,6 +125,109 @@ export function OverviewPanel({
             </div>
           ))}
         </div>
+        <button type="button" onClick={onReview} aria-label="训练复盘"
+          className="border-subtle card-press flex w-full items-center gap-2 border-t pt-3 text-[13px] font-semibold">
+          训练复盘
+          <span className="text-secondary ml-auto text-xs font-normal">近 28 天突破与分布</span>
+          <ChevronRight size={15} aria-hidden="true" />
+        </button>
+      </section>
+
+      {/* 1.5 当前基础代谢（结合近 28 天力量训练估算每日总消耗） */}
+      <section
+        aria-label="当前基础代谢"
+        className="surface rounded-2xl border p-3.5"
+        data-testid="overview-metabolism"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="text-primary flex items-center gap-1.5 text-[13px] font-semibold tracking-tight">
+            <Flame size={15} strokeWidth={2} className="text-amber" aria-hidden="true" />
+            当前基础代谢
+          </div>
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="text-secondary hover:text-primary flex items-center gap-0.5 text-[11px] font-medium"
+            data-testid="metabolism-edit"
+          >
+            {metabolism.ready ? '修改资料' : '去填写'}
+            <ChevronRight size={13} aria-hidden="true" />
+          </button>
+        </div>
+
+        {metabolism.ready && metabolism.bmr !== null ? (
+          <>
+            <div className="mt-2 flex items-baseline gap-2">
+              <span
+                className="text-primary text-[26px] font-bold leading-none tabular-nums"
+                data-testid="metabolism-bmr-value"
+              >
+                {fmtKcal(metabolism.bmr)}
+              </span>
+              <span className="text-secondary text-[12px]">kcal/天</span>
+              <span className="bg-subtle text-secondary ml-auto rounded-full px-2 py-0.5 text-[10px] leading-none">
+                {metabolism.formula === 'katch-mcardle' ? '瘦体重公式' : 'Mifflin–St Jeor'}
+              </span>
+            </div>
+            {metabolism.uncertaintyRange ? (
+              <p className="text-muted mt-1.5 text-[11px] tabular-nums">
+                公式估算 · 常见个体差异约 {fmtKcal(metabolism.uncertaintyRange.min)}–{fmtKcal(metabolism.uncertaintyRange.max)}
+              </p>
+            ) : null}
+            <div className="border-subtle mt-3 flex items-center justify-between gap-2 border-t pt-2.5 text-[12px]">
+              <span className="text-secondary">结合训练频次的每日总消耗</span>
+              <span className="text-primary font-semibold tabular-nums" data-testid="metabolism-tdee-value">
+                约 {metabolism.tdee !== null ? fmtKcal(metabolism.tdee) : '-'} kcal/天
+              </span>
+            </div>
+            <p className="text-muted mt-1 text-[11px] leading-relaxed tabular-nums">
+              近 28 天力量训练 {metabolism.activity.trainingDays28} 天（周均 {metabolism.activity.weeklyTrainingDays} 天）· {metabolism.activity.factorLabel}，活动系数 {metabolism.activity.factor}
+            </p>
+
+            <details className="text-secondary mt-2.5 text-[11px] leading-relaxed" data-testid="metabolism-details">
+              <summary className="text-muted cursor-pointer select-none py-0.5">计算依据与精度说明</summary>
+              <ul className="bg-subtle mt-2 space-y-1.5 rounded-xl px-3 py-2.5 tabular-nums">
+                <li>当前公式：{metabolism.formulaLabel}{metabolism.leanMassKg !== null ? `（瘦体重约 ${metabolism.leanMassKg} kg）` : ''}</li>
+                {metabolism.mifflinBmr !== null && metabolism.formula !== 'mifflin-st-jeor' ? (
+                  <li>Mifflin–St Jeor 对照：{fmtKcal(metabolism.mifflinBmr)} kcal/天</li>
+                ) : null}
+                {metabolism.harrisBenedictBmr !== null ? (
+                  <li>修订版 Harris–Benedict 对照：{fmtKcal(metabolism.harrisBenedictBmr)} kcal/天</li>
+                ) : null}
+                {metabolism.referenceBmr !== null ? (
+                  <li>
+                    你填写的参考值：{fmtKcal(metabolism.referenceBmr)} kcal/天
+                    {metabolism.referenceDelta !== null && metabolism.referenceDelta !== 0
+                      ? `（比当前公式${metabolism.referenceDelta > 0 ? '高' : '低'} ${fmtKcal(Math.abs(metabolism.referenceDelta))}）`
+                      : ''}
+                  </li>
+                ) : null}
+                <li className="text-secondary pt-1">
+                  力量训练频次主要影响日常活动消耗（TDEE），对基础代谢本身的直接拉动很小；瘦体重才是代谢的核心。每日总消耗未单独计入额外步数与有氧差异，仅作参考。
+                </li>
+              </ul>
+            </details>
+          </>
+        ) : (
+          <div className="mt-2 space-y-2" data-testid="metabolism-empty">
+            <p className="text-primary text-[14px] font-medium">填写身体数据后自动估算</p>
+            <p className="text-secondary text-[12px] leading-relaxed">
+              还缺：{metabolism.missingLabels.join('、')}
+              {metabolism.missingLabels.length > 0 ? '；或只填「体重 + 体脂率」按瘦体重估算。' : '。'}
+            </p>
+            <p className="text-muted text-[11px] leading-relaxed tabular-nums">
+              近 28 天力量训练 {metabolism.activity.trainingDays28} 天（周均 {metabolism.activity.weeklyTrainingDays} 天），填好后会同步给出每日总消耗参考。
+            </p>
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="btn-secondary h-9 w-full rounded-xl text-[12px] font-medium"
+              data-testid="metabolism-fill-button"
+            >
+              去填写身高、体重、性别、年龄
+            </button>
+          </div>
+        )}
       </section>
 
       {/* 2. 今日已练快捷清单 */}

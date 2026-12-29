@@ -133,7 +133,8 @@ async function updateWeightViaUI(
   }
   expect(s.queryByLabelText('训练日期')).not.toBeInTheDocument();
   expect(s.queryByTestId('submit-feeling-group')).not.toBeInTheDocument();
-  expect(s.queryByRole('group', { name: '组数' })).not.toBeInTheDocument();
+  expect(s.getByRole('group', { name: '组数' })).toBeInTheDocument();
+  expect(s.getByLabelText('每组次数（选填）')).toBeInTheDocument();
   expect(s.queryByText('覆盖今日原记录')).not.toBeInTheDocument();
 }
 
@@ -455,22 +456,28 @@ describe('写入流程与反馈', () => {
     expect(screen.getByTestId('chart-placeholder')).toHaveTextContent('记录新重量后自动生成进阶曲线');
   });
 
-  it('先选 3 组每组 10 次再换重量，全程不写入，点一次体感只追加 3 组', async () => {
+  it('同一抽屉一次应用 45 kg、3 组、每组 10 次，取消后续更改，点一次体感只追加 3 组', async () => {
     const user = userEvent.setup();
     seed(makeData([makeExercise([makeLog(TODAY, 40)], { id: 'ex_a' })]));
     render(<App />);
     await openDetail('ex_a', user);
     const original = stored();
     const spy = vi.spyOn(Storage.prototype, 'setItem');
-    await user.click(screen.getByTestId('toggle-quick-options'));
+    expect(screen.queryByTestId('toggle-quick-options')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '调整' }));
     await user.click(screen.getByTestId('quick-set-count-3'));
     await user.click(within(screen.getByTestId('bottom-sheet')).getByRole('button', { name: '10' }));
-    await applyParameter(user);
-    await updateWeightViaUI(user, { weight: '45' });
+    await user.clear(screen.getByLabelText('重量'));
+    await user.type(screen.getByLabelText('重量'), '45');
+    expect(screen.getByTestId('quick-preview')).toHaveTextContent('40 kg × 1 组');
     await applyParameter(user);
     expect(screen.getByTestId('quick-preview')).toHaveTextContent('45 kg × 10 次 × 3 组');
     expect(screen.getByTestId('detail-total')).toHaveTextContent('40');
     await updateWeightViaUI(user, { weight: '50' });
+    expect(screen.getByTestId('quick-set-count-3')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByLabelText('每组次数（选填）')).toHaveValue('10');
+    await user.click(screen.getByTestId('quick-set-count-5'));
+    await user.click(within(screen.getByTestId('bottom-sheet')).getByRole('button', { name: '不填' }));
     await user.click(screen.getByRole('button', { name: '取消' }));
     expect(screen.getByTestId('quick-preview')).toHaveTextContent('45 kg × 10 次 × 3 组');
     expect(stored()).toEqual(original);
@@ -497,16 +504,20 @@ describe('写入流程与反馈', () => {
     await openDetail('ex_a', user);
     const initial = stored();
     await user.click(screen.getByTestId('quick-date-button'));
+    expect(screen.queryByTestId('quick-options-panel')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('total-preview')).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('训练日期'), { target: { value: '2026-12-17' } });
     await user.click(screen.getByTestId('apply-parameter'));
     expect(screen.getByRole('alert')).toHaveTextContent('不能晚于今天');
     await user.click(within(screen.getByTestId('bottom-sheet')).getByRole('button', { name: '昨天' }));
     await user.keyboard('{Escape}');
-    await user.click(screen.getByTestId('toggle-quick-options'));
+    await updateWeightViaUI(user, { weight: '55' });
+    await user.click(screen.getByTestId('quick-set-count-3'));
     await user.type(screen.getByLabelText('每组次数（选填）'), '2.5');
     await user.click(screen.getByTestId('apply-parameter'));
     expect(screen.getByRole('alert')).toHaveTextContent('整数');
     await user.click(screen.getByTestId('sheet-overlay'));
+    expect(screen.getByTestId('quick-preview')).toHaveTextContent('45 kg × 1 组');
     await updateWeightViaUI(user, { calcType: 'barbell', unit: 'lb', base: '20', side: '-1' });
     await user.click(screen.getByTestId('apply-parameter'));
     expect(screen.getByRole('alert')).toHaveTextContent('不能为负数');
@@ -549,10 +560,8 @@ describe('写入流程与反馈', () => {
     seed(makeData([seriesExercise('ex_a', '卧推', ['2026-12-10', '2026-12-12'])]));
     render(<App />);
     await openDetail('ex_a', user);
-    await updateWeightViaUI(user, { weight: '52.5' });
-    await applyParameter(user);
     await selectDate(user, '2026-12-15');
-    await user.click(screen.getByTestId('toggle-quick-options'));
+    await updateWeightViaUI(user, { weight: '52.5' });
     await user.click(screen.getByTestId('quick-set-count-2'));
     await applyParameter(user);
     const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
@@ -1502,10 +1511,13 @@ describe('T15 跨午夜恢复 / T17 部位更名与删除 / T18 Hash 路由', ()
     expect(screen.queryByTestId('detail-peak-hard')).not.toBeInTheDocument();
     expect(screen.getByTestId('today-sets-summary')).toHaveTextContent('共 4 组 · 有效 2 组');
 
-    // 展开快捷选项选 ×2，点「合适」后应追加为第 5、6 组并自动复位为 ×1
-    await user.click(screen.getByTestId('toggle-quick-options'));
+    // 保持哑铃配重，只调组次，记录后自动复位为 1 组
+    await user.click(screen.getByTestId('update-weight-button'));
+    expect(screen.getByLabelText('单边重量')).toHaveValue(6.25);
     await user.click(await screen.findByTestId('quick-set-count-2'));
+    await user.type(screen.getByLabelText('每组次数（选填）'), '9');
     await applyParameter(user);
+    expect(screen.getByTestId('quick-preview')).toHaveTextContent('12.5 kg × 9 次 × 2 组');
     await user.click(screen.getByTestId('feel-btn-good'));
     expect(await screen.findByTestId('today-set-5')).toHaveTextContent('第 5 组');
     expect(screen.getByTestId('today-set-6')).toHaveTextContent('第 6 组');
@@ -1526,5 +1538,51 @@ describe('T15 跨午夜恢复 / T17 部位更名与删除 / T18 Hash 路由', ()
     expect(screen.getByTestId('part-pill-背')).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByTestId('exercise-card-ex_back')).toBeInTheDocument();
     expect(screen.getByTestId('add-to-part-footer')).toHaveTextContent('添加「背」动作');
+  });
+
+  it('旧版未拆组日志补记后快捷撤销与手动删光补记组均还原未拆组，刷新后仍保持', async () => {
+    const user = userEvent.setup();
+    const legacyLog = makeLog(TODAY, 60, 'kg', 'machine', { id: 'log_legacy_today' });
+    const earlier = dayWithReps('2026-11-17', 45, 8);
+    function dayWithReps(date: string, weight: number, reps: number) {
+      return makeLog(date, weight, 'kg', 'machine', {
+        id: `log_${date}`,
+        entries: [{ id: `s_${date}`, calcType: 'machine', unit: 'kg', totalWeight: weight, reps, feeling: 'good' }],
+      });
+    }
+    const initialData = makeData([makeExercise([earlier, legacyLog], { id: 'ex_a', name: '卧推' })]);
+    seed(initialData, 'light', '胸');
+    const first = render(<App />);
+    await openDetail('ex_a', user);
+
+    // 快捷补记 1 组（无次数、默认“合适”）后点击 Toast 撤销
+    await user.click(await screen.findByTestId('feel-btn-good'));
+    expect(stored().exercises[0].logs.find((l) => l.id === legacyLog.id)!.entries).toHaveLength(2);
+    await user.click(await screen.findByTestId('toast-action'));
+    await waitFor(() => {
+      const log = stored().exercises[0].logs.find((l) => l.id === legacyLog.id)!;
+      expect(log).toEqual(legacyLog);
+    });
+
+    // 再补记 2 组并在今日明细手动逐组删除补记组 → 自动还原为未拆组旧日志
+    await user.click(screen.getByTestId('update-weight-button'));
+    await screen.findByTestId('bottom-sheet');
+    await user.click(await screen.findByTestId('quick-set-count-2'));
+    await applyParameter(user);
+    await user.click(screen.getByTestId('feel-btn-good'));
+    await screen.findByTestId('today-set-3');
+    await user.click(screen.getByTestId('delete-today-set-3'));
+    await user.click(await screen.findByTestId('delete-today-set-2'));
+    await waitFor(() => {
+      const log = stored().exercises[0].logs.find((l) => l.id === legacyLog.id)!;
+      expect(log).toEqual(legacyLog);
+    });
+    expect(screen.getByTestId('today-sets-summary')).toHaveTextContent('旧版记录（1 条）');
+
+    // 刷新（重新挂载 App 从 localStorage 读取）后仍保持未拆组原样
+    first.unmount();
+    render(<App />);
+    await screen.findByTestId('detail-page');
+    expect(stored().exercises[0].logs.find((l) => l.id === legacyLog.id)).toEqual(legacyLog);
   });
 });

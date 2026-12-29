@@ -37,6 +37,7 @@ interface DetailPageProps {
   derived: DerivedExercise | null;
   today: string;
   onBack: () => void;
+  onReview: () => void;
   onEditAction: () => void;
   onDeleteAction: () => void;
   onQuickLogSet: QuickLogProps['onRecord'];
@@ -75,6 +76,7 @@ export function DetailPage({
   derived,
   today,
   onBack,
+  onReview,
   onEditAction,
   onDeleteAction,
   onQuickLogSet,
@@ -203,7 +205,7 @@ export function DetailPage({
   const todayLog = exercise.logs.find((log) => log.date === today) ?? null;
 
   const repFeeling = todaySummary?.representative.feeling ?? lastDaySummary?.representative.feeling ?? null;
-  const repTotalMilli = currentStage?.totalMilli ?? 0;
+  const repTotalMilli = todaySummary?.representative.totalMilli ?? 0;
 
   function toggleStage(index: number) {
     setExpanded((prev) => {
@@ -443,7 +445,7 @@ export function DetailPage({
                     </div>
                     {prMilli !== null && prMilli > currentStage.totalMilli ? (
                       <div className="text-secondary mt-0.5 text-[11px] leading-tight tabular-nums" data-testid="detail-pr">
-                        最高 {formatWeightMilli(prMilli)} {currentUnit}
+                        历史最高主力 {formatWeightMilli(prMilli)} {currentUnit}
                       </div>
                     ) : null}
                   </div>
@@ -526,6 +528,8 @@ export function DetailPage({
                     const entryMilli = weightToMilli(entry.totalWeight);
                     const isMain =
                       todaySummary !== null &&
+                      !todaySummary.isLegacy &&
+                      entry.calcType === todaySummary.representative.calcType &&
                       entry.unit === todaySummary.representative.unit &&
                       entryMilli === repTotalMilli &&
                       (todaySummary.representative.feeling === null ||
@@ -609,6 +613,12 @@ export function DetailPage({
               )}
             </section>
           ) : null}
+
+          <button type="button" onClick={onReview} aria-label="动作复盘"
+            className="surface card-press flex w-full items-center justify-between rounded-2xl border p-4 text-[13px] font-semibold">
+            动作复盘
+            <span className="text-secondary text-xs font-normal">同重量表现与单组纪录 ›</span>
+          </button>
 
           {/* 4. 进阶趋势 */}
           <section aria-labelledby="trend-heading" className="surface rounded-2xl border p-4">

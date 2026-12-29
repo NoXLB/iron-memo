@@ -7,6 +7,7 @@ import type {
   SetEntry,
   Settings,
   Theme,
+  UserProfile,
   WorkoutLog,
 } from '../types';
 import {
@@ -36,6 +37,7 @@ import {
   normalizeUnit,
   numberToMilli,
 } from './weight';
+import { cleanUserProfile, validateUserProfile } from './metabolism';
 
 export const DATA_KEY = 'fitness_tracker_data_v1';
 export const THEME_KEY = 'fitness_tracker_theme';
@@ -207,7 +209,14 @@ export function normalizeBackupObject(
       }
     }
   }
+  let profile: UserProfile | undefined;
+  if (raw.settings !== undefined && isPlainObject(raw.settings) && raw.settings.profile !== undefined) {
+    const pCheck = validateUserProfile(raw.settings.profile);
+    if (!pCheck.ok) push(pCheck.path, pCheck.error);
+    else profile = cleanUserProfile(raw.settings.profile as UserProfile);
+  }
   const settings: Settings = { maintainAlertThreshold, inactivityThresholdDays };
+  if (profile) settings.profile = profile;
 
   // ---- bodyParts ----
   const bodyParts: string[] = [];
@@ -553,6 +562,11 @@ export function normalizeBackupObject(
                   }
                 }
 
+                if (rawEntry.legacyOrigin !== undefined && typeof rawEntry.legacyOrigin !== 'boolean') {
+                  push(`${entryPath}.legacyOrigin`, `${entryLabel}：legacyOrigin 必须是布尔值`);
+                  entryOk = false;
+                }
+
                 if (entryOk && entryTotal.ok) {
                   const normalizedEntry: SetEntry = {
                     id: entryId,
@@ -568,6 +582,7 @@ export function normalizeBackupObject(
                   }
                   if (feeling !== undefined) normalizedEntry.feeling = feeling;
                   if (reps !== undefined) normalizedEntry.reps = reps;
+                  if (rawEntry.legacyOrigin === true) normalizedEntry.legacyOrigin = true;
                   entryList.push(normalizedEntry);
                 } else {
                   logOk = false;
@@ -735,14 +750,16 @@ export function loadData(storage: StorageLike, options: NormalizeOptions = {}): 
 // 导出
 // ---------------------------------------------------------------------------
 
-/** 构造导出备份：写入当前主题；不含 exportedAt 之外的派生字段 */
+/** 构造导出备份：写入当前主题与选填身体资料；不含 exportedAt 之外的派生字段 */
 export function buildExportBackup(data: AppData, theme: Theme, now: Date = new Date()): ExportBackup {
+  const profile = cleanUserProfile(data.settings.profile);
   return {
     version: 1,
     exportedAt: now.toISOString(),
     settings: {
       maintainAlertThreshold: data.settings.maintainAlertThreshold,
       inactivityThresholdDays: data.settings.inactivityThresholdDays,
+      ...(profile ? { profile } : {}),
       theme,
     },
     bodyParts: [...data.bodyParts],

@@ -31,12 +31,14 @@ import {
   updateSettings,
 } from './utils/workout';
 import { deriveTrainingOverview } from './utils/status';
+import { deriveMetabolism } from './utils/metabolism';
 import { localToday, msUntilNextLocalMidnight } from './utils/date';
 import { applyThemeToDocument, prefersDarkScheme, subscribeStorageSync } from './utils/theme';
 import { HOME_HASH, exerciseHash, parseHash, type Route } from './utils/route';
 import { HomePage } from './pages/HomePage';
 import { DetailPage } from './pages/DetailPage';
 import type { QuickLogSetDraft } from './components/QuickLogBar';
+import { ExerciseReview, TrainingReview } from './components/Review';
 import { Sheet } from './components/Sheet';
 import { Toast, type ToastAction, type ToastState } from './components/Toast';
 import { BackupPanel } from './components/BackupPanel';
@@ -45,6 +47,7 @@ import { CALC_TYPE_LABELS, weightToInputs } from './utils/weight';
 import { useCloudBackup } from './hooks/useCloudBackup';
 
 type SheetState =
+  | { type: 'training-review' | 'exercise-review' }
   | { type: 'settings' }
   | { type: 'create'; presetPart?: string }
   | { type: 'edit-log'; logId: string }
@@ -145,7 +148,10 @@ export default function App() {
 
   // Hash 路由
   useEffect(() => {
-    const onHash = () => setRoute(parseHash(window.location.hash));
+    const onHash = () => {
+      setSheet(current => current?.type === 'training-review' || current?.type === 'exercise-review' ? null : current);
+      setRoute(parseHash(window.location.hash));
+    };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
@@ -215,6 +221,7 @@ export default function App() {
     () => deriveTrainingOverview(data, derivedMap, today),
     [data, derivedMap, today],
   );
+  const metabolism = useMemo(() => deriveMetabolism(data, today), [data, today]);
 
   // 写入核心数据：只有持久化成功才更新内存状态（调用方决定是否提示成功）。
   // 本地原始数据损坏时启用写入保护，任何写入都不会覆盖原值；仅成功导入或存储恢复正常后解除。
@@ -598,7 +605,13 @@ export default function App() {
   // 抽屉内容
   let sheetTitle = '';
   let sheetContent: ReactNode = null;
-  if (sheet?.type === 'settings') {
+  if (sheet?.type === 'training-review') {
+    sheetTitle = '训练复盘';
+    sheetContent = <TrainingReview exercises={data.exercises} today={today} />;
+  } else if (sheet?.type === 'exercise-review' && currentExercise) {
+    sheetTitle = '动作复盘';
+    sheetContent = <ExerciseReview exercise={currentExercise} today={today} />;
+  } else if (sheet?.type === 'settings') {
     sheetTitle = '设置与备份';
     sheetContent = (
       <BackupPanel
@@ -689,6 +702,7 @@ export default function App() {
               data={data}
               derivedMap={derivedMap}
               overview={overview}
+              metabolism={metabolism}
               activePart={activePart}
               theme={theme}
               storageIssue={storageIssue}
@@ -701,6 +715,7 @@ export default function App() {
               onSelectPart={selectPart}
               onToggleTheme={toggleTheme}
               onOpenSettings={openSettings}
+              onReview={() => openSheet({ type: 'training-review' })}
               onOpenCreate={openCreate}
               onOpenExercise={openExercise}
               cloudStatus={cloud.statusBadge}
@@ -712,6 +727,7 @@ export default function App() {
               derived={currentDerived}
               today={today}
               onBack={goHome}
+              onReview={() => openSheet({ type: 'exercise-review' })}
               onEditAction={() => openSheet({ type: 'edit-action' })}
               onDeleteAction={handleDeleteExercise}
               onQuickLogSet={handleQuickLogSet}

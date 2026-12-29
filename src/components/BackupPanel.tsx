@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Check, Download, FileJson, RefreshCw, Trash2, Upload } from 'lucide-react';
-import type { AppData, Settings, Theme } from '../types';
+import type { AppData, Gender, Settings, Theme, UserProfile } from '../types';
 import type { CloudBackupController } from '../hooks/useCloudBackup';
 import { CloudBackupSection } from './CloudBackupSection';
 import {
@@ -19,6 +19,12 @@ import {
   validateInactivityThreshold,
   validateMaintainThreshold,
 } from '../utils/workout';
+import {
+  PROFILE_NUMERIC_RULES,
+  cleanUserProfile,
+  validateProfileNumeric,
+  type ProfileNumericKey,
+} from '../utils/metabolism';
 import { ConfirmDialog } from './Sheet';
 
 interface BackupPanelProps {
@@ -45,6 +51,27 @@ type PendingImport =
   | { kind: 'valid'; preview: ImportPreview }
   | { kind: 'invalid'; fileName: string; errors: ValidationIssue[] };
 
+interface ProfileInputTexts {
+  gender: '' | Gender;
+  heightCm: string;
+  weightKg: string;
+  age: string;
+  bodyFatPercent: string;
+  referenceBmr: string;
+}
+
+function profileToTexts(profile?: UserProfile): ProfileInputTexts {
+  const toStr = (v?: number) => (v === undefined ? '' : String(v));
+  return {
+    gender: profile?.gender ?? '',
+    heightCm: toStr(profile?.heightCm),
+    weightKg: toStr(profile?.weightKg),
+    age: toStr(profile?.age),
+    bodyFatPercent: toStr(profile?.bodyFatPercent),
+    referenceBmr: toStr(profile?.referenceBmr),
+  };
+}
+
 /**
  * 设置与备份面板（顶栏“设置与备份”入口）：
  * - 两个加重提示阈值（默认 4 / 30），保存后立即重算并持久化；
@@ -64,6 +91,7 @@ export function BackupPanel({
 }: BackupPanelProps) {
   const [maintainText, setMaintainText] = useState(String(data.settings.maintainAlertThreshold));
   const [inactiveText, setInactiveText] = useState(String(data.settings.inactivityThresholdDays));
+  const [profileTexts, setProfileTexts] = useState<ProfileInputTexts>(() => profileToTexts(data.settings.profile));
   const [settingsError, setSettingsError] = useState('');
   const [pending, setPending] = useState<PendingImport | null>(null);
   const [pendingCloudMeta, setPendingCloudMeta] = useState<{ version: string; createdAt: string } | null>(null);
@@ -83,7 +111,12 @@ export function BackupPanel({
   useEffect(() => {
     setMaintainText(String(data.settings.maintainAlertThreshold));
     setInactiveText(String(data.settings.inactivityThresholdDays));
-  }, [data.settings.maintainAlertThreshold, data.settings.inactivityThresholdDays]);
+    setProfileTexts(profileToTexts(data.settings.profile));
+  }, [
+    data.settings.maintainAlertThreshold,
+    data.settings.inactivityThresholdDays,
+    data.settings.profile,
+  ]);
 
   const localCounts = useMemo(() => countBackup(data), [data]);
 
@@ -116,11 +149,50 @@ export function BackupPanel({
       setSettingsError(iCheck.error);
       return;
     }
-    if (onSaveSettings({ maintainAlertThreshold: maintain, inactivityThresholdDays: inactive })) {
+
+    const parseOptionalNumber = (
+      raw: string,
+      key: ProfileNumericKey,
+    ): { ok: true; value: number | undefined } | { ok: false; error: string } => {
+      const trimmed = raw.trim();
+      if (trimmed === '') return { ok: true, value: undefined };
+      if (!/^\d+(\.\d+)?$/.test(trimmed)) {
+        return { ok: false, error: `${PROFILE_NUMERIC_RULES[key].label}必须是有效数字` };
+      }
+      const check = validateProfileNumeric(key, Number(trimmed));
+      if (!check.ok) return { ok: false, error: check.error };
+      return { ok: true, value: check.value };
+    };
+
+    const numericEntries: Array<[keyof Omit<ProfileInputTexts, 'gender'>, number | undefined]> = [];
+    for (const key of ['heightCm', 'weightKg', 'age', 'bodyFatPercent', 'referenceBmr'] as const) {
+      const parsed = parseOptionalNumber(profileTexts[key], key);
+      if (!parsed.ok) {
+        setSettingsError(parsed.error);
+        return;
+      }
+      numericEntries.push([key, parsed.value]);
+    }
+
+    const profile = cleanUserProfile({
+      gender: profileTexts.gender === '' ? undefined : profileTexts.gender,
+      ...Object.fromEntries(numericEntries),
+    });
+    const nextSettings: Settings = {
+      maintainAlertThreshold: maintain,
+      inactivityThresholdDays: inactive,
+    };
+    if (profile) nextSettings.profile = profile;
+
+    if (onSaveSettings(nextSettings)) {
       onNotify(`设置已保存 · 维持 ${maintain} 次 / 搁置 ${inactive} 天`);
     } else {
       setSettingsError('保存设置失败：无法写入本地存储，或本地原始数据校验异常触发了写入保护（原值未被覆盖）；请先导出原始数据或导入有效备份恢复');
     }
+  }
+
+  function updateProfileText(key: keyof ProfileInputTexts, value: string) {
+    setProfileTexts((prev) => ({ ...prev, [key]: value }));
   }
 
   function handleExport() {
@@ -280,20 +352,145 @@ export function BackupPanel({
         <p className="text-secondary bg-subtle rounded-xl px-3 py-2.5 text-[12px] leading-relaxed">
           阶段首次记录计 1 次。超过设定天数只隐藏提示，继续使用相同重量和单位时保留次数。提示所需维持次数须为大于等于 2 的整数，搁置天数须为大于等于 1 的整数。
         </p>
-        {settingsError ? (
-          <p role="alert" className="text-danger text-[12px]">
-            {settingsError}
-          </p>
-        ) : null}
-        <button
-          type="button"
-          onClick={saveSettings}
-          className="btn-primary h-10 w-full rounded-xl text-[13px] font-semibold"
-          data-testid="save-settings"
-        >
-          保存设置并重算提示
-        </button>
       </section>
+
+      <div className="border-subtle border-t" />
+
+      {/* 身体数据与代谢 */}
+      <section aria-labelledby="profile-heading" className="space-y-3" data-testid="profile-section">
+        <div className="flex items-center justify-between gap-2">
+          <h3 id="profile-heading" className="text-primary text-[13px] font-semibold tracking-tight">
+            身体数据与代谢
+          </h3>
+          <span className="text-muted text-[11px]">用于总览「当前基础代谢」</span>
+        </div>
+
+        <div>
+          <label htmlFor="profile-gender" className="text-secondary mb-1.5 block text-[12px] font-medium">
+            性别
+          </label>
+          <select
+            id="profile-gender"
+            value={profileTexts.gender}
+            onChange={(event) => updateProfileText('gender', event.target.value)}
+            className="input-base h-11"
+            data-testid="profile-gender"
+          >
+            <option value="">未填写</option>
+            <option value="male">男</option>
+            <option value="female">女</option>
+          </select>
+        </div>
+
+        <div className="grid grid-cols-3 gap-2.5">
+          <div>
+            <label htmlFor="profile-height" className="text-secondary mb-1.5 block text-[12px] font-medium">
+              身高（cm）
+            </label>
+            <input
+              id="profile-height"
+              type="number"
+              inputMode="decimal"
+              step="0.1"
+              min={100}
+              max={230}
+              placeholder="选填"
+              value={profileTexts.heightCm}
+              onChange={(event) => updateProfileText('heightCm', event.target.value)}
+              className="input-base h-11"
+            />
+          </div>
+          <div>
+            <label htmlFor="profile-weight" className="text-secondary mb-1.5 block text-[12px] font-medium">
+              体重（kg）
+            </label>
+            <input
+              id="profile-weight"
+              type="number"
+              inputMode="decimal"
+              step="0.1"
+              min={30}
+              max={250}
+              placeholder="选填"
+              value={profileTexts.weightKg}
+              onChange={(event) => updateProfileText('weightKg', event.target.value)}
+              className="input-base h-11"
+            />
+          </div>
+          <div>
+            <label htmlFor="profile-age" className="text-secondary mb-1.5 block text-[12px] font-medium">
+              年龄（周岁）
+            </label>
+            <input
+              id="profile-age"
+              type="number"
+              inputMode="numeric"
+              step="1"
+              min={14}
+              max={100}
+              placeholder="选填"
+              value={profileTexts.age}
+              onChange={(event) => updateProfileText('age', event.target.value)}
+              className="input-base h-11"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2.5">
+          <div>
+            <label htmlFor="profile-bf" className="text-secondary mb-1.5 block text-[12px] font-medium">
+              体脂率（%）
+            </label>
+            <input
+              id="profile-bf"
+              type="number"
+              inputMode="decimal"
+              step="0.1"
+              min={4}
+              max={60}
+              placeholder="选填"
+              value={profileTexts.bodyFatPercent}
+              onChange={(event) => updateProfileText('bodyFatPercent', event.target.value)}
+              className="input-base h-11"
+            />
+          </div>
+          <div>
+            <label htmlFor="profile-ref-bmr" className="text-secondary mb-1.5 block text-[12px] font-medium">
+              参考代谢（kcal/天）
+            </label>
+            <input
+              id="profile-ref-bmr"
+              type="number"
+              inputMode="numeric"
+              step="1"
+              min={600}
+              max={4000}
+              placeholder="选填"
+              value={profileTexts.referenceBmr}
+              onChange={(event) => updateProfileText('referenceBmr', event.target.value)}
+              className="input-base h-11"
+            />
+          </div>
+        </div>
+
+        <p className="text-secondary bg-subtle rounded-xl px-3 py-2.5 text-[12px] leading-relaxed">
+          标准公式需<strong className="text-primary">性别 + 身高 + 体重 + 年龄</strong>；若额外填写体脂率，将优先按瘦体重（Katch–McArdle）估算，更贴合肌肉量差异。「参考代谢」可填体脂秤或报告的数值用于对照，不会覆盖公式结果。全部与上方阈值一起保存，随 JSON 和云备份导出。
+        </p>
+      </section>
+
+      {settingsError ? (
+        <p role="alert" className="text-danger text-[12px]">
+          {settingsError}
+        </p>
+      ) : null}
+      <button
+        type="button"
+        onClick={saveSettings}
+        className="btn-primary h-10 w-full rounded-xl text-[13px] font-semibold"
+        data-testid="save-settings"
+      >
+        保存全部设置
+      </button>
 
       {cloud ? (
         <>
