@@ -341,7 +341,7 @@ function createBackupStore({ cos, config, now = () => Date.now() }) {
   }
 
   // ---------------------------------------------------------------------------
-  // Backups (immutable snapshots, 30s/3 attempts, 60/day slots, 5/day restores)
+  // Backups (immutable snapshots, 30s/3 attempts, 5 auto + 2 manual/day, 5/day restores)
   // ---------------------------------------------------------------------------
 
   async function listUploadAttemptsInWindow(userId, nowMs) {
@@ -371,6 +371,25 @@ function createBackupStore({ cos, config, now = () => Date.now() }) {
     await cos.putObject(key, JSON.stringify({ at: nowMs }), { forbidOverwrite: true });
   }
 
+  async function uploadQuota(snaps) {
+    // Snapshot metadata survives an interrupted receipt write.
+    const kinds = await Promise.all(snaps.map(async ({ key }) => {
+      const head = await cos.headObject(key);
+      if (head.meta?.kind) return head.meta.kind;
+      const legacy = await cos.getObject(key.replace('/snaps/', '/meta/'));
+      return legacy ? JSON.parse(legacy.text).kind : 'auto';
+    }));
+    const manualUsed = kinds.filter(kind => kind === 'manual').length;
+    return {
+      dailyUsed: snaps.length,
+      dailyLimit: limits.autoDailyLimit + limits.manualDailyLimit,
+      autoUsed: snaps.length - manualUsed,
+      autoLimit: limits.autoDailyLimit,
+      manualUsed,
+      manualLimit: limits.manualDailyLimit,
+    };
+  }
+
   async function getQuotaSummary(userId, nowMs = now()) {
     const today = beijingDate(nowMs);
     const [snapsToday, attempts, restoresToday] = await Promise.all([
@@ -380,8 +399,7 @@ function createBackupStore({ cos, config, now = () => Date.now() }) {
     ]);
     return {
       todayDate: today,
-      dailyUsed: snapsToday.length,
-      dailyLimit: limits.uploadDailyLimit,
+      ...(await uploadQuota(snapsToday)),
       windowUsed: attempts.length,
       windowLimit: limits.uploadWindowLimit,
       restoresUsed: restoresToday.length,
@@ -448,10 +466,14 @@ function createBackupStore({ cos, config, now = () => Date.now() }) {
     let exerciseCount;
     let logCount;
     let bodyPartCount;
+    let bodyRecordCount;
+    let formatVersion;
     try {
       const parsed = JSON.parse(rawText);
       if (parsed && typeof parsed === 'object') {
         bodyPartCount = Array.isArray(parsed.bodyParts) ? parsed.bodyParts.length : undefined;
+        if (parsed.version === 1 || parsed.version === 2) formatVersion = parsed.version;
+        if (Array.isArray(parsed.bodyRecords)) bodyRecordCount = parsed.bodyRecords.length;
         if (Array.isArray(parsed.exercises)) {
           exerciseCount = parsed.exercises.length;
           logCount = parsed.exercises.reduce(
@@ -476,6 +498,8 @@ function createBackupStore({ cos, config, now = () => Date.now() }) {
       ...(exerciseCount !== undefined ? { exerciseCount } : {}),
       ...(logCount !== undefined ? { logCount } : {}),
       ...(bodyPartCount !== undefined ? { bodyPartCount } : {}),
+      ...(bodyRecordCount !== undefined ? { bodyRecordCount } : {}),
+      ...(formatVersion !== undefined ? { formatVersion } : {}),
     };
   }
 
@@ -509,7 +533,7 @@ function createBackupStore({ cos, config, now = () => Date.now() }) {
                 contentSha256,
                 bytes: head.contentLength || item.size,
                 baseVersion: null,
-                kind: 'auto',
+                kind: meta.kind || 'auto',
                 repaired: true,
               };
           await repairReceiptsIfMissing(userId, receipt);
@@ -560,8 +584,18 @@ function createBackupStore({ cos, config, now = () => Date.now() }) {
   async function saveBackup(userId, payload) {
     const nowMs = now();
     const today = beijingDate(nowMs);
-    const { commitId, contentSha256, compactText, baseVersion, kind, exerciseCount, logCount, bodyPartCount } =
-      payload;
+    const {
+      commitId,
+      contentSha256,
+      compactText,
+      baseVersion,
+      kind,
+      exerciseCount,
+      logCount,
+      bodyPartCount,
+      bodyRecordCount,
+      formatVersion,
+    } = payload;
 
     // 1. Check idempotency first so safe retries do not consume daily or 30s slots (even across days).
     const commitKey = `backups/${userId}/commits/${commitId}.json`;
@@ -576,7 +610,9 @@ function createBackupStore({ cos, config, now = () => Date.now() }) {
 
     // 2. Check daily quota BEFORE writing upload-attempt markers so over-quota rejects do not create extra COS objects.
     const todaySnaps = await listAllObjects(cos, `backups/${userId}/snaps/${today}/`, 1);
-    if (todaySnaps.length >= limits.uploadDailyLimit) {
+    const quota = await uploadQuota(todaySnaps);
+    const manual = kind === 'manual';
+    if (manual ? quota.manualUsed >= quota.manualLimit : quota.autoUsed >= quota.autoLimit) {
       // Self-heal if snapshot succeeded earlier today but meta/commit receipt write failed.
       const healed = await tryReconcileSnapshotForCommit(userId, today, { commitId, contentSha256 });
       if (healed.found) {
@@ -587,7 +623,7 @@ function createBackupStore({ cos, config, now = () => Date.now() }) {
         status: 429,
         code: 'DAILY_LIMIT',
         retryAfter: secondsUntilNextBeijingMidnight(nowMs),
-        message: `今日备份已达上限（每日最多 ${limits.uploadDailyLimit} 份），待传内容已保留，次日自动补传`,
+        message: manual ? '今日手动备份已达上限' : '今日自动备份已达上限',
       };
     }
 
@@ -622,17 +658,11 @@ function createBackupStore({ cos, config, now = () => Date.now() }) {
       };
     }
 
-    // 5. Claim fixed daily slot (01.json when uploadDailyLimit=1) with x-cos-forbid-overwrite: true.
+    // 5. Both kinds compete for the same chronological, immutable slot.
     const nextSlotNum =
       todaySnaps.reduce((max, item) => Math.max(max, parseTrailingNumber(item.key)), 0) + 1;
-    if (nextSlotNum > limits.uploadDailyLimit) {
-      return {
-        ok: false,
-        status: 429,
-        code: 'DAILY_LIMIT',
-        retryAfter: secondsUntilNextBeijingMidnight(nowMs),
-        message: `今日备份已达上限（每日最多 ${limits.uploadDailyLimit} 份），待传内容已保留，次日自动补传`,
-      };
+    if (nextSlotNum > 99) {
+      return { ok: false, status: 429, code: 'DAILY_LIMIT', message: '今日版本编号已用完' };
     }
 
     const slot = slotName(nextSlotNum);
@@ -646,6 +676,7 @@ function createBackupStore({ cos, config, now = () => Date.now() }) {
       forbidOverwrite: true,
       meta: {
         'commit-id': commitId,
+        kind: kind || 'auto',
         sha256: contentSha256,
       },
     });
@@ -678,6 +709,8 @@ function createBackupStore({ cos, config, now = () => Date.now() }) {
       exerciseCount,
       logCount,
       bodyPartCount,
+      ...(bodyRecordCount !== undefined ? { bodyRecordCount } : {}),
+      ...(formatVersion !== undefined ? { formatVersion } : {}),
     };
 
     await repairReceiptsIfMissing(userId, receipt);

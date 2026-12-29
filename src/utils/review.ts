@@ -1,7 +1,7 @@
 import type { CalcType, Exercise, SetEntry, WorkoutLog } from '../types';
 import { addCalendarDays } from './date';
 import { weightToMilli } from './weight';
-import { sortLogsAsc } from './workout';
+import { realSetEntries, sortLogsAsc } from './workout';
 
 export interface ReviewDay {
   date: string;
@@ -35,7 +35,7 @@ export function loadHistories(logs: WorkoutLog[]) {
   const groups = new Map<string, LoadHistory>();
   for (const log of sorted) {
     // legacyOrigin 占位组代表旧版未拆组记录，不能当作真实补录组参与组数与纪录统计
-    const realEntries = (log.entries ?? []).filter(entry => !entry.legacyOrigin);
+    const realEntries = realSetEntries(log);
     const items: (SetEntry | WorkoutLog)[] = realEntries.length ? realEntries : [log];
     items.forEach((item, i) => {
       const key = loadKey(item);
@@ -139,7 +139,7 @@ function summarize(logs: WorkoutLog[]) {
   const dates = [...new Set(logs.map(log => log.date))].sort();
   const days = dates.length;
   const legacy = logs.filter(log => !log.entries?.length || log.entries.some(entry => entry.legacyOrigin)).length;
-  const entries = logs.flatMap(log => (log.entries ?? []).filter(entry => !entry.legacyOrigin));
+  const entries = logs.flatMap(log => realSetEntries(log));
   const sets = entries.length;
   const marked = entries.filter(entry => entry.feeling).length;
   const hard = entries.filter(entry => entry.feeling === 'hard').length;

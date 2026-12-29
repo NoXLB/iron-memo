@@ -414,7 +414,7 @@ describe('旧版 v1 兼容与全量校验（T02 / T13 的校验部分）', () =>
   });
 
   it('拒绝不支持的版本与非对象/坏 JSON', () => {
-    expect(errorMessages(JSON.stringify({ ...PRD_EXAMPLE, version: 2 })).join()).toMatch(/version.*不支持/);
+    expect(errorMessages(JSON.stringify({ ...PRD_EXAMPLE, version: 3 })).join()).toMatch(/version.*不支持/);
     expect(errorMessages(JSON.stringify({ ...PRD_EXAMPLE, version: undefined })).join()).toMatch(/version/);
     expect(errorMessages('[]').join()).toMatch(/对象/);
     expect(errorMessages('null').join()).toMatch(/对象/);

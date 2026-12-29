@@ -10,7 +10,8 @@ const DEFAULT_LIMITS = Object.freeze({
   sessionRefreshAfterMs: 24 * 60 * 60 * 1000,
   uploadWindowMs: 30 * 1000,
   uploadWindowLimit: 3,
-  uploadDailyLimit: 1,
+  autoDailyLimit: 5,
+  manualDailyLimit: 2,
   restoreDailyLimit: 5,
   maxBackupBytes: 3 * 1024 * 1024, // 3 MiB
   maxAuthBodyBytes: 16 * 1024,

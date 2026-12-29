@@ -258,8 +258,8 @@ test('session rotation, 90d cap, logout-all isolation, CSRF, and email removal r
   assert.equal((await h.call('GET', '/v1/auth/session', { cookie: bob2.cookie })).status, 401);
 });
 
-test('daily limit 1: concurrent race, idempotency across midnight, two-user isolation, zero attempt writes on over-quota, and 5/day restore cap', async () => {
-  const h = makeHarness({ initialNow: Date.parse('2026-12-21T23:58:40+08:00') });
+test('daily split quotas: concurrent race, idempotency across midnight, two-user isolation, zero attempt writes on over-quota, and 5/day restore cap', async () => {
+  const h = makeHarness({ initialNow: Date.parse('2026-12-21T23:50:40+08:00') });
   const alice1 = await h.loginAs('alice@qq.com');
   h.advance(61_000);
   const alice2 = await h.loginAs('alice@qq.com');
@@ -287,6 +287,22 @@ test('daily limit 1: concurrent race, idempotency across midnight, two-user isol
   const winCommit = race1.status === 201 ? 'commit_race_a' : 'commit_race_b';
   const v1 = winner.json.receipt.version;
   assert.equal(v1, '2026-12-21/01');
+
+  let latest = v1;
+  for (const [idx, kind] of ['manual', 'manual', 'protect', 'auto', 'auto', 'auto'].entries()) {
+    h.advance(31_000);
+    if (idx === 2) {
+      const extra = await upload(alice2, 'extra', 'commit_extra_manual', latest, 'manual');
+      assert.equal(extra.json.code, 'DAILY_LIMIT');
+    }
+    const saved = await upload(alice2, 'item' + idx, 'commit_item_' + idx, latest, kind);
+    assert.equal(saved.status, 201);
+    latest = saved.json.receipt.version;
+  }
+  assert.equal(latest, '2026-12-21/07');
+  const summary = await h.call('GET', '/v1/backups/latest-meta', { cookie: alice1.cookie });
+  assert.equal(summary.json.quota.autoUsed, 5);
+  assert.equal(summary.json.quota.manualUsed, 2);
 
   // Count attempt markers after race, then verify over-quota rejects write ZERO new attempt markers!
   const attemptsBefore = (await h.cos.listObjects('auth/upload-attempts/u_alice/')).items.length;
@@ -319,16 +335,16 @@ test('daily limit 1: concurrent race, idempotency across midnight, two-user isol
   assert.equal(stale.json.code, 'VERSION_CONFLICT');
 
   // Valid upload on 2026-12-22 succeeds as 2026-12-22/01.
-  const aliceDay2 = await upload(alice1, 'day2', 'commit_day2_01', v1);
+  const aliceDay2 = await upload(alice1, 'day2', 'commit_day2_01', latest);
   assert.equal(aliceDay2.status, 201);
   assert.equal(aliceDay2.json.receipt.version, '2026-12-22/01');
 
   // Metadata-only listing does not inline snapshot content and is isolated per user.
   const aliceList = await h.call('GET', '/v1/backups', { cookie: alice1.cookie });
   assert.equal(aliceList.status, 200);
-  assert.equal(aliceList.json.versions.length, 2);
+  assert.equal(aliceList.json.versions.length, 8);
   assert.equal(aliceList.json.versions[0].exercises, undefined);
-  assert.equal(aliceList.json.quota.dailyLimit, 1);
+  assert.equal(aliceList.json.quota.dailyLimit, 7);
   assert.equal(aliceList.json.quota.dailyUsed, 1);
 
   const bobList = await h.call('GET', '/v1/backups', { cookie: bob.cookie });
@@ -345,20 +361,20 @@ test('daily limit 1: concurrent race, idempotency across midnight, two-user isol
   assert.equal((await h.call('GET', '/v1/backups/2026-12-22/01', { cookie: alice1.cookie })).status, 429);
 });
 
-test('migration day with legacy 02.json blocks new writes while keeping legacy files readable', async () => {
+test('migration day with legacy 02.json allows new writes while keeping legacy files readable', async () => {
   const h = makeHarness();
   const alice = await h.loginAs('alice@qq.com');
   await h.cos.putObject('backups/u_alice/snaps/2026-12-21/02.json', makeSampleV1('legacy02'), {
     forbidOverwrite: true,
   });
   const data = makeSampleV1('new');
-  const blocked = await h.call('POST', '/v1/backups', {
+  const migrated = await h.call('POST', '/v1/backups', {
     cookie: alice.cookie,
     csrf: alice.csrf,
     body: { commitId: 'commit_mig_01', contentSha256: sha256Hex(data), baseVersion: '2026-12-21/02', data },
   });
-  assert.equal(blocked.status, 429);
-  assert.equal(blocked.json.code, 'DAILY_LIMIT');
+  assert.equal(migrated.status, 201);
+  assert.equal(migrated.json.receipt.version, '2026-12-21/03');
   assert.equal((await h.call('GET', '/v1/backups/2026-12-21/02', { cookie: alice.cookie })).status, 200);
 });
 

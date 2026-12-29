@@ -68,7 +68,7 @@ describe('computeContentHash', () => {
   });
 });
 
-describe('evaluateAutoSyncAction (daily limit 1 state machine)', () => {
+describe('evaluateAutoSyncAction (daily quota state machine)', () => {
   const baseNow = Date.parse('2026-12-21T10:00:00+08:00');
   const baseCtx = {
     configured: true,
@@ -81,6 +81,23 @@ describe('evaluateAutoSyncAction (daily limit 1 state machine)', () => {
     currentContentHash: 'hash_new',
     nowMs: baseNow,
   };
+
+  it('flushes changes on backgrounding while preserving independent manual quota', () => {
+    const quota = {
+      todayDate: '2026-12-21', dailyUsed: 5, dailyLimit: 7, restoresUsed: 0, restoresLimit: 5,
+      autoUsed: 5, autoLimit: 5, manualUsed: 0, manualLimit: 2,
+    };
+    const state = makeEnabledState({ cachedQuota: quota, lastEditedAt: baseNow });
+    const ctx = { ...baseCtx, state, visible: false, flush: true };
+    expect(evaluateAutoSyncAction(ctx)).toEqual({ type: 'noop', reason: 'daily-limit' });
+    expect(isQuotaExhaustedForToday(quota, baseNow, 'manual')).toBe(false);
+    state.cachedQuota = { ...quota, autoUsed: 3, manualUsed: 2 };
+    expect(isQuotaExhaustedForToday(state.cachedQuota, baseNow, 'manual')).toBe(true);
+    expect(evaluateAutoSyncAction(ctx)).toEqual({ type: 'upload' });
+    expect(evaluateAutoSyncAction({ ...ctx, currentContentHash: 'hash_old' })).toEqual({
+      type: 'noop', reason: 'clean',
+    });
+  });
 
   it('stops on unconfigured, disabled, corrupted, offline, unauthenticated, conflict, or empty initial boot', () => {
     expect(evaluateAutoSyncAction({ ...baseCtx, configured: false, state: makeEnabledState() })).toEqual({

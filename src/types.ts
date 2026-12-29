@@ -40,13 +40,35 @@ export interface UserProfile {
   referenceBmr?: number;
 }
 
+export type BodyGoal =
+  | 'balanced'
+  | 'fatLoss'
+  | 'muscleGain'
+  | 'recomp'
+  | 'strength'
+  | 'maintain';
+
+export type DataVersion = 1 | 2;
+
+/** 身体测量记录：每个本地日历日最多一条；体重与腰围至少一项 */
+export interface BodyRecord {
+  /** 本地日历日 YYYY-MM-DD（唯一键） */
+  date: string;
+  /** 体重 kg，30–250，最多一位小数 */
+  weightKg?: number;
+  /** 腰围 cm，30–250，最多一位小数 */
+  waistCm?: number;
+}
+
 export interface Settings {
   /** 提示所需维持次数，整数且 >= 2，默认 4 */
   maintainAlertThreshold: number;
   /** 超过多少天未练后隐藏提示，整数且 >= 1，默认 30 */
   inactivityThresholdDays: number;
-  /** 选填身体数据；向后兼容旧版 v1（缺省即未填写） */
+  /** 选填身体资料；向后兼容旧版 v1（缺省即未填写）。其中体重无测量日期，不自动计入身体记录 */
   profile?: UserProfile;
+  /** 身体变化关注点偏好；缺省或 balanced 均为「综合观察」 */
+  bodyGoal?: BodyGoal;
 }
 
 export interface WorkoutLog {
@@ -109,18 +131,22 @@ export interface Exercise {
 }
 
 export interface AppData {
-  version: 1;
+  /** 含非空身体记录或非默认身体关注点时为 2，纯训练数据保持 1，避免旧客户端误读覆盖 */
+  version: DataVersion;
   settings: Settings;
   bodyParts: string[];
   exercises: Exercise[];
+  /** 身体测量记录（按本地日期唯一）；为空时可省略，读取方用 getBodyRecords 取空数组 */
+  bodyRecords?: BodyRecord[];
 }
 
 export interface ExportBackup {
-  version: 1;
+  version: DataVersion;
   exportedAt: string;
   settings: Settings & { theme: Theme };
   bodyParts: string[];
   exercises: Exercise[];
+  bodyRecords?: BodyRecord[];
 }
 
 /** 由 logs 动态推导出的重量阶段（不持久化） */

@@ -134,7 +134,7 @@ export function CloudBackupSection({
       {!cloud.state.enabled && !cloud.pendingBind && !needLoginForm ? (
         <div className="space-y-2.5">
           <p className="text-secondary bg-subtle rounded-xl px-3 py-2.5 text-[12px] leading-relaxed">
-            存储于腾讯云上海私有 COS，仅受邀邮箱可登录。按北京时间<strong>每人每天最多新增 1 份</strong>完整备份（今日新增在停止修改 10 分钟后自动上传，也可手动点击立即备份）。目前长期保留历史版本；清理浏览器前请先留意有无未备份数据。
+            存储于腾讯云上海私有 COS，仅受邀邮箱可登录。按北京时间<strong>每人每天自动备份 5 次、手动备份 2 次</strong>，多设备共享。停止修改 10 分钟后自动上传，切到后台时也会尝试上传。目前长期保留历史版本；清理浏览器前请先留意有无未备份数据。
           </p>
           <button
             type="button"
@@ -259,7 +259,7 @@ export function CloudBackupSection({
             <div className="flex items-center justify-between gap-2">
               <span className="text-secondary">今日备份额度</span>
               <span className="text-primary tabular-nums font-medium">
-                {cloud.quotaUsedToday ? '今日已备份（1/1）' : '今日可用（0/1）'}
+                {cloud.quotaLabel}
               </span>
             </div>
             {cloud.state.lastMessage ? (
@@ -323,10 +323,10 @@ export function CloudBackupSection({
                   <button
                     type="button"
                     onClick={() => void cloud.useLocalOverConflict()}
-                    disabled={cloud.inFlight || cloud.quotaUsedToday}
+                    disabled={cloud.inFlight || cloud.manualQuotaUsed}
                     className="btn-secondary h-8 rounded-lg px-3 text-[11px] disabled:opacity-50"
                   >
-                    {cloud.quotaUsedToday ? '明日可用本机覆盖' : '确认用本机覆盖'}
+                    {cloud.manualQuotaUsed ? '明日可用本机覆盖' : '确认用本机覆盖'}
                   </button>
                 ) : null}
               </div>
@@ -344,15 +344,15 @@ export function CloudBackupSection({
               <button
                 type="button"
                 onClick={() => void cloud.triggerManualBackup()}
-                disabled={cloud.inFlight || cloud.quotaUsedToday || Boolean(cloud.state.conflict)}
+                disabled={cloud.inFlight || cloud.manualQuotaUsed || Boolean(cloud.state.conflict)}
                 className="btn-primary flex h-10 items-center justify-center gap-1.5 rounded-xl text-[12px] font-semibold disabled:opacity-50"
                 data-testid="cloud-manual-backup"
               >
                 <RefreshCw size={14} strokeWidth={1.9} className={cloud.inFlight ? 'animate-spin' : ''} aria-hidden="true" />
                 {cloud.inFlight
                   ? '同步中…'
-                  : cloud.quotaUsedToday
-                    ? '今日已备份'
+                  : cloud.manualQuotaUsed
+                    ? '今日手动额度已用完'
                     : '立即备份'}
               </button>
               <button

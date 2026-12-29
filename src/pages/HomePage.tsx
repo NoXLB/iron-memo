@@ -2,19 +2,24 @@ import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { AlertTriangle, ArrowUpDown, Cloud, Dumbbell, Moon, Plus, Sun } from 'lucide-react';
 import type { AppData, DerivedExercise, Theme } from '../types';
 import type { TrainingOverview } from '../utils/status';
-import type { MetabolismSummary } from '../utils/metabolism';
+import type { BodyChangesReport } from '../utils/bodyChanges';
 import type { CloudStatusBadge } from '../hooks/useCloudBackup';
 import { OVERVIEW_TAB, filterExercises } from '../utils/workout';
 import { formatWeightMilli, formulaCompact } from '../utils/weight';
 import { ExerciseCard } from '../components/ExerciseCard';
 import { OverviewPanel } from '../components/OverviewPanel';
+import { BodyChangesCard } from '../components/BodyChangesCard';
 import { MOTION } from '../constants/motion';
 
 interface HomePageProps {
   data: AppData;
   derivedMap: Record<string, DerivedExercise>;
   overview: TrainingOverview;
-  metabolism: MetabolismSummary;
+  bodyReport: BodyChangesReport;
+  hasTodayBodyRecord: boolean;
+  onOpenBodyChanges: () => void;
+  onOpenBodyRecord: () => void;
+  onConfirmProfileWeight: () => void;
   activePart: string;
   theme: Theme;
   storageIssue: string | null;
@@ -39,7 +44,11 @@ export function HomePage({
   data,
   derivedMap,
   overview,
-  metabolism,
+  bodyReport,
+  hasTodayBodyRecord,
+  onOpenBodyChanges,
+  onOpenBodyRecord,
+  onConfirmProfileWeight,
   activePart,
   theme,
   storageIssue,
@@ -60,6 +69,17 @@ export function HomePage({
   const visible = filterExercises(data.exercises, activePart);
   const isGlobalEmpty = data.exercises.length === 0 && isOverview;
   const isPartEmpty = !isOverview && visible.length === 0;
+  const bodyChangesCard = (
+    <BodyChangesCard
+      report={bodyReport}
+      hasTodayRecord={hasTodayBodyRecord}
+      profileWeightKg={data.settings.profile?.weightKg}
+      hasAnyBodyRecords={(data.bodyRecords?.length ?? 0) > 0}
+      onOpenDetail={onOpenBodyChanges}
+      onRecordToday={onOpenBodyRecord}
+      onConfirmProfileWeight={onConfirmProfileWeight}
+    />
+  );
 
   return (
     <div className="app-outer bg-app min-h-[100dvh]">
@@ -214,35 +234,38 @@ export function HomePage({
         ) : null}
 
         {isGlobalEmpty ? (
-          <section
-            aria-label="全局空状态"
-            data-testid="global-empty"
-            className="flex min-h-[62dvh] flex-col items-center justify-center px-6 text-center"
-          >
-            <div className="bg-surface border-subtle text-secondary mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border">
-              <Dumbbell size={22} strokeWidth={1.7} aria-hidden="true" />
-            </div>
-            <h2 className="text-primary text-[15px] font-medium">还没有训练动作</h2>
-            <p className="text-secondary mt-1 text-xs leading-relaxed">
-              添加你的第一个动作，开始追踪重量与维持进度
-            </p>
-            <button
-              type="button"
-              onClick={() => onOpenCreate(undefined)}
-              className="btn-primary mt-5 flex h-10 items-center justify-center gap-1.5 rounded-full px-5 text-[13px] font-medium"
+          <main className="space-y-3 px-3.5 pb-8 pt-2" data-testid="global-empty-home">
+            <section
+              aria-label="全局空状态"
+              data-testid="global-empty"
+              className="surface flex flex-col items-center rounded-2xl border px-5 py-4 text-center"
             >
-              <Plus size={15} strokeWidth={2} aria-hidden="true" />
-              添加第一个动作
-            </button>
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              className="text-secondary mt-3 py-1 text-xs underline-offset-2 hover:underline"
-            >
-              已有备份？导入 JSON 数据
-            </button>
-            <button type="button" onClick={onReview} className="text-secondary py-3 text-xs">训练复盘</button>
-          </section>
+              <div className="bg-app border-subtle text-secondary mb-2.5 flex h-10 w-10 items-center justify-center rounded-2xl border">
+                <Dumbbell size={20} strokeWidth={1.7} aria-hidden="true" />
+              </div>
+              <h2 className="text-primary text-[15px] font-medium">还没有训练动作</h2>
+              <p className="text-secondary mt-1 text-xs leading-relaxed">
+                添加你的第一个动作，开始追踪重量与维持进度；也可以先记录体重或腰围
+              </p>
+              <button
+                type="button"
+                onClick={() => onOpenCreate(undefined)}
+                className="btn-primary mt-3.5 flex h-10 items-center justify-center gap-1.5 rounded-full px-5 text-[13px] font-medium"
+              >
+                <Plus size={15} strokeWidth={2} aria-hidden="true" />
+                添加第一个动作
+              </button>
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                className="text-secondary mt-2.5 py-1 text-xs underline-offset-2 hover:underline"
+              >
+                已有备份？导入 JSON 数据
+              </button>
+              <button type="button" onClick={onReview} className="text-secondary py-1.5 text-xs">训练复盘</button>
+            </section>
+            {bodyChangesCard}
+          </main>
         ) : isOverview ? (
           <motion.main
             key={OVERVIEW_TAB}
@@ -253,31 +276,60 @@ export function HomePage({
             <OverviewPanel
               onReview={onReview}
               overview={overview}
-              metabolism={metabolism}
-              onOpenSettings={onOpenSettings}
+              bodyReport={bodyReport}
+              hasTodayBodyRecord={hasTodayBodyRecord}
+              profileWeightKg={data.settings.profile?.weightKg}
+              hasAnyBodyRecords={(data.bodyRecords?.length ?? 0) > 0}
+              onOpenBodyChanges={onOpenBodyChanges}
+              onOpenBodyRecord={onOpenBodyRecord}
+              onConfirmProfileWeight={onConfirmProfileWeight}
               onSelectPart={onSelectPart}
               onOpenExercise={onOpenExercise}
             />
           </motion.main>
         ) : isPartEmpty ? (
-          <section
-            aria-label="部位空状态"
-            data-testid="part-empty"
-            className="flex min-h-[52dvh] flex-col items-center justify-center px-6 text-center"
-          >
-            <p className="text-secondary text-[13px] leading-relaxed">
-              「<span className="text-primary font-medium">{activePart}</span>」还没有记录动作
-            </p>
-            <button
-              type="button"
-              onClick={() => onOpenCreate(activePart)}
-              data-testid="add-to-part"
-              className="btn-secondary mt-3 flex h-9 items-center justify-center gap-1.5 rounded-full px-4 text-[13px] font-medium"
+          data.exercises.length === 0 ? (
+            <main className="space-y-3 px-3.5 pb-8 pt-2">
+              {bodyChangesCard}
+              <section
+                aria-label="部位空状态"
+                data-testid="part-empty"
+                className="surface flex flex-col items-center rounded-2xl border px-6 py-5 text-center"
+              >
+                <p className="text-secondary text-[13px] leading-relaxed">
+                  「<span className="text-primary font-medium">{activePart}</span>」还没有记录动作
+                </p>
+                <button
+                  type="button"
+                  onClick={() => onOpenCreate(activePart)}
+                  data-testid="add-to-part"
+                  className="btn-secondary mt-3 flex h-9 items-center justify-center gap-1.5 rounded-full px-4 text-[13px] font-medium"
+                >
+                  <Plus size={14} strokeWidth={2} aria-hidden="true" />
+                  添加到「{activePart}」
+                </button>
+              </section>
+            </main>
+          ) : (
+            <section
+              aria-label="部位空状态"
+              data-testid="part-empty"
+              className="flex min-h-[52dvh] flex-col items-center justify-center px-6 text-center"
             >
-              <Plus size={14} strokeWidth={2} aria-hidden="true" />
-              添加到「{activePart}」
-            </button>
-          </section>
+              <p className="text-secondary text-[13px] leading-relaxed">
+                「<span className="text-primary font-medium">{activePart}</span>」还没有记录动作
+              </p>
+              <button
+                type="button"
+                onClick={() => onOpenCreate(activePart)}
+                data-testid="add-to-part"
+                className="btn-secondary mt-3 flex h-9 items-center justify-center gap-1.5 rounded-full px-4 text-[13px] font-medium"
+              >
+                <Plus size={14} strokeWidth={2} aria-hidden="true" />
+                添加到「{activePart}」
+              </button>
+            </section>
+          )
         ) : (
           <motion.main
             key={activePart}

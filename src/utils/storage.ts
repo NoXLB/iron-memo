@@ -1,6 +1,9 @@
 import type {
   AppData,
+  BodyGoal,
+  BodyRecord,
   CalcType,
+  DataVersion,
   EffortLevel,
   Exercise,
   ExportBackup,
@@ -38,6 +41,15 @@ import {
   numberToMilli,
 } from './weight';
 import { cleanUserProfile, validateUserProfile } from './metabolism';
+import {
+  bodyRecordDateRange,
+  canonicalizeAppData,
+  canonicalizeBodyRecords,
+  getBodyRecords,
+  hasNonDefaultBodyGoal,
+  inspectBodyRecordObject,
+  isBodyGoal,
+} from './bodyRecords';
 
 export const DATA_KEY = 'fitness_tracker_data_v1';
 export const THEME_KEY = 'fitness_tracker_theme';
@@ -151,10 +163,12 @@ export type NormalizeResult =
   | { ok: false; errors: ValidationIssue[] };
 
 /**
- * 逐字段归一化并校验一份 v1 数据：
+ * 逐字段归一化并校验一份 v1 / v2 数据：
  * - 缺省的阈值按 4 / 30 补全，已有合法值原样保留，存在但非法直接报错；
- * - 拒绝不支持的版本、错误类型、非法名称、无效部位引用、重复 ID、同日冲突、
- *   无效或未来日期、错误计重公式、非法单位与非法阈值；
+ * - 拒绝不支持的版本（非 1 / 2）、错误类型、非法名称、无效部位引用、重复 ID、同日冲突、
+ *   无效或未来日期、错误计重公式、非法单位、非法阈值与非法身体记录；
+ * - 身体记录按本地日期唯一，缺省 bodyRecords 解析为空数组；
+ * - version: 1 不得携带非空 bodyRecords 或非默认 bodyGoal（防止旧客户端重存丢数据）；
  * - 清理与计重类型无关的分项字段，并统一用千分之一整数校验总重。
  */
 export function normalizeBackupObject(
@@ -170,8 +184,8 @@ export function normalizeBackupObject(
   if (!isPlainObject(raw)) {
     return { ok: false, errors: [{ path: '$', message: '备份内容必须是一个 JSON 对象' }] };
   }
-  if (raw.version !== 1) {
-    push('version', `不支持的备份版本：${String(raw.version ?? '缺失')}（仅支持 version: 1）`);
+  if (raw.version !== 1 && raw.version !== 2) {
+    push('version', `不支持的备份版本：${String(raw.version ?? '缺失')}（支持 version: 1 或 version: 2）`);
     return { ok: false, errors };
   }
 
@@ -188,6 +202,7 @@ export function normalizeBackupObject(
   let maintainAlertThreshold = DEFAULT_SETTINGS.maintainAlertThreshold;
   let inactivityThresholdDays = DEFAULT_SETTINGS.inactivityThresholdDays;
   let theme: Theme | undefined;
+  let bodyGoal: BodyGoal | undefined;
   if (raw.settings !== undefined) {
     if (!isPlainObject(raw.settings)) {
       push('settings', 'settings 必须是对象');
@@ -207,6 +222,13 @@ export function normalizeBackupObject(
         if (!isTheme(s.theme)) push('settings.theme', 'settings.theme 只能是 "light" 或 "dark"');
         else theme = s.theme;
       }
+      if (s.bodyGoal !== undefined) {
+        if (!isBodyGoal(s.bodyGoal)) {
+          push('settings.bodyGoal', 'settings.bodyGoal 必须是有效的关注点枚举值');
+        } else {
+          bodyGoal = s.bodyGoal;
+        }
+      }
     }
   }
   let profile: UserProfile | undefined;
@@ -217,6 +239,7 @@ export function normalizeBackupObject(
   }
   const settings: Settings = { maintainAlertThreshold, inactivityThresholdDays };
   if (profile) settings.profile = profile;
+  if (bodyGoal && hasNonDefaultBodyGoal(bodyGoal)) settings.bodyGoal = bodyGoal;
 
   // ---- bodyParts ----
   const bodyParts: string[] = [];
@@ -663,11 +686,69 @@ export function normalizeBackupObject(
     });
   }
 
+  // ---- bodyRecords（缺省解析为空数组；按本地日历日唯一） ----
+  const bodyRecords: BodyRecord[] = [];
+  if (raw.bodyRecords !== undefined) {
+    if (!Array.isArray(raw.bodyRecords)) {
+      push('bodyRecords', 'bodyRecords 必须是数组');
+    } else {
+      const bodyDateSeen = new Map<string, number>();
+      raw.bodyRecords.forEach((rawItem, index) => {
+        const itemPath = `bodyRecords[${index}]`;
+        if (!isPlainObject(rawItem)) {
+          push(itemPath, `第 ${index + 1} 条身体记录必须是对象`);
+          return;
+        }
+        let duplicateDate = false;
+        if (typeof rawItem.date === 'string' && bodyDateSeen.has(rawItem.date)) {
+          const prev = bodyDateSeen.get(rawItem.date) as number;
+          push(
+            `${itemPath}.date`,
+            `身体记录日期重复：${rawItem.date} 已有多条记录（第 ${prev + 1} 条与第 ${index + 1} 条），不会静默覆盖`,
+          );
+          duplicateDate = true;
+        } else if (typeof rawItem.date === 'string') {
+          bodyDateSeen.set(rawItem.date, index);
+        }
+
+        const check = inspectBodyRecordObject(rawItem, {
+          today,
+          allowFutureDates: options.allowFutureDates,
+        });
+        if (!check.ok) {
+          for (const issue of check.errors) {
+            const path = issue.field === 'record' ? itemPath : `${itemPath}.${issue.field}`;
+            push(path, `第 ${index + 1} 条身体记录：${issue.message}`);
+          }
+          return;
+        }
+        if (!duplicateDate) bodyRecords.push(check.record);
+      });
+    }
+  }
+
+  const sortedBodyRecords = canonicalizeBodyRecords(bodyRecords);
+  const hasV2OnlyPayload =
+    sortedBodyRecords.length > 0 || hasNonDefaultBodyGoal(settings.bodyGoal);
+  if (raw.version === 1 && hasV2OnlyPayload) {
+    push(
+      'version',
+      'version: 1 不能包含非空 bodyRecords 或非默认 bodyGoal（旧客户端重新保存会丢失这些数据）；含身体数据时请使用 version: 2',
+    );
+  }
+
   if (errors.length > 0) return { ok: false, errors };
 
+  const version: DataVersion = hasV2OnlyPayload ? 2 : 1;
   return {
     ok: true,
-    data: { version: 1, settings, bodyParts, exercises },
+    data: {
+      version,
+      settings,
+      bodyParts,
+      exercises,
+      bodyRecords: sortedBodyRecords,
+    },
     theme,
     exportedAt,
   };
@@ -743,27 +824,34 @@ export function loadData(storage: StorageLike, options: NormalizeOptions = {}): 
       rawText,
     };
   }
-  return { data: result.data, corrupted: false, rawText };
+  return { data: canonicalizeAppData(result.data), corrupted: false, rawText };
 }
 
 // ---------------------------------------------------------------------------
 // 导出
 // ---------------------------------------------------------------------------
 
-/** 构造导出备份：写入当前主题与选填身体资料；不含 exportedAt 之外的派生字段 */
+/**
+ * 构造导出备份：写入当前主题、选填身体资料、非默认关注点与身体记录；不含派生字段。
+ * 无身体记录且关注点为默认「综合观察」时保持 version: 1（不携带多余字段）；
+ * 含身体记录或非默认关注点时导出 version: 2，让旧客户端明确拒绝而不是静默丢弃。
+ */
 export function buildExportBackup(data: AppData, theme: Theme, now: Date = new Date()): ExportBackup {
-  const profile = cleanUserProfile(data.settings.profile);
+  const canonical = canonicalizeAppData(data);
+  const profile = cleanUserProfile(canonical.settings.profile);
+  const records = getBodyRecords(canonical);
   return {
-    version: 1,
+    version: canonical.version,
     exportedAt: now.toISOString(),
     settings: {
-      maintainAlertThreshold: data.settings.maintainAlertThreshold,
-      inactivityThresholdDays: data.settings.inactivityThresholdDays,
+      maintainAlertThreshold: canonical.settings.maintainAlertThreshold,
+      inactivityThresholdDays: canonical.settings.inactivityThresholdDays,
       ...(profile ? { profile } : {}),
+      ...(canonical.settings.bodyGoal ? { bodyGoal: canonical.settings.bodyGoal } : {}),
       theme,
     },
-    bodyParts: [...data.bodyParts],
-    exercises: data.exercises.map((ex) => ({
+    bodyParts: [...canonical.bodyParts],
+    exercises: canonical.exercises.map((ex) => ({
       ...ex,
       logs: ex.logs.map((log) =>
         log.entries !== undefined
@@ -771,6 +859,9 @@ export function buildExportBackup(data: AppData, theme: Theme, now: Date = new D
           : { ...log },
       ),
     })),
+    ...(records.length > 0
+      ? { bodyRecords: records.map((item) => ({ ...item })) }
+      : {}),
   };
 }
 
@@ -793,12 +884,32 @@ export interface BackupCounts {
 }
 
 export interface NormalizedBackup {
-  version: 1;
+  version: DataVersion;
   exportedAt?: string;
   settings: Settings;
   theme?: Theme;
   bodyParts: string[];
   exercises: Exercise[];
+  bodyRecords?: BodyRecord[];
+}
+
+export interface BodyRecordSummary {
+  count: number;
+  startDate?: string;
+  endDate?: string;
+}
+
+export interface BodyRecordImportComparison {
+  local: BodyRecordSummary;
+  incoming: BodyRecordSummary;
+  /** 本地存在、待导入备份中没有的日期条数：覆盖后这些本地记录会被移除 */
+  removedLocalCount: number;
+  /** 两边都有同一日期、将被待导入值替换的本地条数 */
+  overwrittenLocalCount: number;
+  /** 待导入新增、本地原本没有的日期条数 */
+  addedCount: number;
+  /** 待导入备份是否显式带有 bodyRecords 字段（false 表示旧备份缺省，按空数组处理） */
+  incomingHasField: boolean;
 }
 
 export interface ImportPreview {
@@ -809,11 +920,19 @@ export interface ImportPreview {
     theme?: Theme;
     bodyParts: string[];
   };
+  /** 身体记录单独对比，不改变既有 local / incoming 计数字段形状 */
+  bodyRecords: BodyRecordImportComparison;
   backup: NormalizedBackup;
   /** 备份没有任何动作与日志：导入将清空本地训练数据 */
   isEmpty: boolean;
-  /** 本地当前有数据且备份为空时的清空警告 */
+  /** 备份训练数据（动作与日志）为空（含纯身体备份） */
+  isTrainingEmpty: boolean;
+  /** 整个备份既无训练数据也无身体记录（真正的全空备份） */
+  isWholeBackupEmpty: boolean;
+  /** 本地当前有训练数据且备份训练为空时的清空警告 */
   willClearLocal: boolean;
+  /** 覆盖后会移除本地身体记录（日期在待导入备份中不存在） */
+  willRemoveLocalBodyRecords: boolean;
   warnings: string[];
 }
 
@@ -843,17 +962,77 @@ export function prepareImport(
   const incomingData = result.data;
   const local = countBackup(localData);
   const incomingCounts = countBackup(incomingData);
-  const isEmpty = incomingCounts.exerciseCount === 0 && incomingCounts.logCount === 0;
-  const willClearLocal = isEmpty && (local.exerciseCount > 0 || local.logCount > 0);
+  const isTrainingEmpty = incomingCounts.exerciseCount === 0 && incomingCounts.logCount === 0;
+  const isEmpty = isTrainingEmpty;
+  const localRecords = getBodyRecords(localData);
+  const incomingRecords = getBodyRecords(incomingData);
+  const isWholeBackupEmpty = isTrainingEmpty && incomingRecords.length === 0;
+  const willClearLocal = isTrainingEmpty && (local.exerciseCount > 0 || local.logCount > 0);
+  const incomingDates = new Set(incomingRecords.map((item) => item.date));
+  const localDates = new Set(localRecords.map((item) => item.date));
+  const removedLocalCount = localRecords.filter((item) => !incomingDates.has(item.date)).length;
+  const overwrittenLocalCount = localRecords.filter((item) => incomingDates.has(item.date)).length;
+  const addedCount = incomingRecords.filter((item) => !localDates.has(item.date)).length;
+  const localRange = bodyRecordDateRange(localRecords);
+  const incomingRange = bodyRecordDateRange(incomingRecords);
+  const toSummary = (
+    records: readonly BodyRecord[],
+    range: { start: string; end: string } | null,
+  ): BodyRecordSummary => ({
+    count: records.length,
+    ...(range ? { startDate: range.start, endDate: range.end } : {}),
+  });
+  // 旧备份（version 1 或缺省 bodyRecords 字段）解析为空数组；通过原始文本判断字段是否显式存在
+  let incomingHasField = true;
+  try {
+    const rawParsed = JSON.parse(text) as Record<string, unknown> | null;
+    incomingHasField = Boolean(rawParsed && typeof rawParsed === 'object' && rawParsed.bodyRecords !== undefined);
+  } catch {
+    incomingHasField = false;
+  }
+  const bodyRecordComparison: BodyRecordImportComparison = {
+    local: toSummary(localRecords, localRange),
+    incoming: toSummary(incomingRecords, incomingRange),
+    removedLocalCount,
+    overwrittenLocalCount,
+    addedCount,
+    incomingHasField,
+  };
+  const willRemoveLocalBodyRecords = removedLocalCount > 0;
+
   const warnings: string[] = [];
   if (willClearLocal) {
     warnings.push(
       `空备份警告：待导入备份不含任何动作和训练日志，导入后将清空本地现有的 ${local.exerciseCount} 个动作、${local.logCount} 条记录。`,
     );
-  } else if (isEmpty) {
-    warnings.push('待导入备份为空（0 个动作、0 条记录），导入后训练数据仍为空。');
+  } else if (isTrainingEmpty) {
+    if (isWholeBackupEmpty) {
+      warnings.push('待导入备份为空（0 个动作、0 条记录、0 天身体记录），导入后训练数据仍为空。');
+    } else {
+      warnings.push(
+        `待导入备份不含训练数据（0 个动作、0 条训练记录），但包含 ${incomingRecords.length} 天身体记录；导入后训练数据为空，身体记录按上方预览恢复。`,
+      );
+    }
   }
-  warnings.push('导入将覆盖本地现有训练数据（不会合并）；原数据仅在确认写入前保留快照用于失败回滚。');
+  if (removedLocalCount > 0 || overwrittenLocalCount > 0) {
+    const localRangeText = localRange
+      ? `（${localRange.start} 至 ${localRange.end}）`
+      : '';
+    if (!incomingHasField) {
+      warnings.push(
+        `身体记录覆盖提醒：待导入为不含 bodyRecords 字段的旧备份（解析为 0 条）。本地现有 ${localRecords.length} 天身体记录${localRangeText}，覆盖后将移除本地 ${removedLocalCount} 天记录（全部清空），不会保留。`,
+      );
+    } else if (removedLocalCount > 0) {
+      warnings.push(
+        `身体记录覆盖提醒：本地现有 ${localRecords.length} 天身体记录${localRangeText}，待导入含 ${incomingRecords.length} 天。覆盖后将移除本地 ${removedLocalCount} 天记录${overwrittenLocalCount > 0 ? `，并替换 ${overwrittenLocalCount} 天同日期记录` : ''}（不会合并）。`,
+      );
+    } else {
+      warnings.push(
+        `身体记录覆盖提醒：本地与备份日期相同的 ${overwrittenLocalCount} 天身体记录将被待导入数值替换（不会合并）。`,
+      );
+    }
+  }
+  warnings.push('导入将覆盖本地现有训练数据与身体记录（不会合并）；原数据仅在确认写入前保留快照用于失败回滚。');
   if (result.theme === undefined) {
     warnings.push('备份未包含主题设置，导入后将保留当前主题。');
   }
@@ -868,16 +1047,21 @@ export function prepareImport(
         theme: result.theme,
         bodyParts: [...incomingData.bodyParts],
       },
+      bodyRecords: bodyRecordComparison,
       backup: {
-        version: 1,
+        version: incomingData.version,
         exportedAt: result.exportedAt,
         settings: incomingData.settings,
         theme: result.theme,
         bodyParts: incomingData.bodyParts,
         exercises: incomingData.exercises,
+        bodyRecords: [...incomingRecords],
       },
       isEmpty,
+      isTrainingEmpty,
+      isWholeBackupEmpty,
       willClearLocal,
+      willRemoveLocalBodyRecords,
       warnings,
     },
   };
@@ -901,14 +1085,17 @@ export function captureSnapshot(storage: StorageLike, now: Date = new Date()): S
   };
 }
 
-/** 本地存储写入后的核心数据（不含主题，主题在独立键） */
-export function toStoredData(backup: Pick<NormalizedBackup, 'settings' | 'bodyParts' | 'exercises'>): AppData {
-  return {
+/** 本地存储写入后的核心数据（不含主题，主题在独立键；版本号按是否含身体数据规范化） */
+export function toStoredData(
+  backup: Pick<NormalizedBackup, 'settings' | 'bodyParts' | 'exercises' | 'bodyRecords'>,
+): AppData {
+  return canonicalizeAppData({
     version: 1,
     settings: { ...backup.settings },
     bodyParts: [...backup.bodyParts],
     exercises: backup.exercises,
-  };
+    bodyRecords: backup.bodyRecords ? [...backup.bodyRecords] : [],
+  });
 }
 
 export interface ImportWriteOptions {
@@ -918,16 +1105,31 @@ export interface ImportWriteOptions {
   currentActivePart: string;
   now?: Date;
   onSnapshot?: (snapshot: StorageSnapshot) => void;
+  /**
+   * 用户预览时看到的持久化 DATA_KEY 原文（null 表示当时键不存在）。
+   * 传入后会在捕获写入快照后、任何写入前比对最新 DATA_KEY，不一致立即停止且不写任何键。
+   */
+  expectedDataRaw?: string | null;
 }
 
 export type ImportWriteResult =
-  | { ok: false; error: string; snapshot: null; rolledBack: false; fallback?: undefined; rollbackErrors: [] }
+  | {
+      ok: false;
+      error: string;
+      snapshot: null;
+      rolledBack: false;
+      fallback?: undefined;
+      rollbackErrors: [];
+      /** true 表示本地持久化数据与预览时不一致，本次写入已在落盘前停止 */
+      staleLocal?: boolean;
+    }
   | {
       ok: true;
       data: AppData;
       theme: Theme;
       activePart: string;
       snapshot: StorageSnapshot;
+      staleLocal?: undefined;
     }
   | {
       ok: false;
@@ -938,6 +1140,7 @@ export type ImportWriteResult =
       rollbackErrors: string[];
       /** 可导出的旧快照（即使回滚失败也保留） */
       fallback: SnapshotFallback;
+      staleLocal?: undefined;
     };
 
 export interface SnapshotFallback {
@@ -1010,6 +1213,20 @@ export function applyImport(
     return {
       ok: false, error: '无法读取完整的本地快照，已停止导入，未写入任何数据。',
       snapshot: null, rolledBack: false, fallback: undefined, rollbackErrors: [],
+    };
+  }
+  if (
+    options.expectedDataRaw !== undefined &&
+    snapshot.data !== options.expectedDataRaw
+  ) {
+    return {
+      ok: false,
+      error: '预览后本地数据已发生变化，已停止本次导入且未写入任何数据。请按最新预览重新确认。',
+      snapshot: null,
+      rolledBack: false,
+      fallback: undefined,
+      rollbackErrors: [],
+      staleLocal: true,
     };
   }
   options.onSnapshot?.(snapshot);

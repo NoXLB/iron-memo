@@ -1,7 +1,17 @@
 import type { ReactNode } from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, MotionConfig } from 'framer-motion';
-import type { AppData, DerivedExercise, SetEntry, Settings, Theme, WorkoutLog } from './types';
+import type {
+  AppData,
+  BodyGoal,
+  BodyRecord,
+  DerivedExercise,
+  SetEntry,
+  Settings,
+  Theme,
+  WorkoutLog,
+} from './types';
+import { Check } from 'lucide-react';
 import {
   DATA_KEY,
   THEME_KEY,
@@ -31,24 +41,47 @@ import {
   updateSettings,
 } from './utils/workout';
 import { deriveTrainingOverview } from './utils/status';
-import { deriveMetabolism } from './utils/metabolism';
-import { localToday, msUntilNextLocalMidnight } from './utils/date';
+import { localToday, addCalendarDays, msUntilNextLocalMidnight } from './utils/date';
 import { applyThemeToDocument, prefersDarkScheme, subscribeStorageSync } from './utils/theme';
-import { HOME_HASH, exerciseHash, parseHash, type Route } from './utils/route';
+import { BODY_HASH, HOME_HASH, exerciseHash, parseHash, type Route } from './utils/route';
 import { HomePage } from './pages/HomePage';
 import { DetailPage } from './pages/DetailPage';
+import { BodyChangesPage } from './pages/BodyChangesPage';
 import type { QuickLogSetDraft } from './components/QuickLogBar';
 import { ExerciseReview, TrainingReview } from './components/Review';
 import { Sheet } from './components/Sheet';
 import { Toast, type ToastAction, type ToastState } from './components/Toast';
 import { BackupPanel } from './components/BackupPanel';
+import {
+  BodyRecordForm,
+  type BodyRecordSaveInput,
+  type BodyWriteResult,
+} from './components/BodyRecordForm';
+import { BodyHistoryPanel } from './components/BodyHistoryPanel';
+import { BodyMethodPanel } from './components/BodyMethodPanel';
 import { EditActionForm, LogForm, type LogCommitInfo, type PartChangeInfo } from './components/LogForm';
 import { CALC_TYPE_LABELS, weightToInputs } from './utils/weight';
 import { useCloudBackup } from './hooks/useCloudBackup';
+import {
+  BODY_GOAL_LABELS,
+  BODY_GOAL_OPTIONS,
+  deleteBodyRecord,
+  canonicalizeAppData,
+  getBodyGoal,
+  getBodyRecords,
+  saveBodyRecord,
+  setBodyGoal,
+  type BodyMetricField,
+} from './utils/bodyRecords';
+import { deriveBodyChanges, formatShortDate, type BodyPeriod, type MetricKey } from './utils/bodyChanges';
 
 type SheetState =
   | { type: 'training-review' | 'exercise-review' }
   | { type: 'settings' }
+  | { type: 'body-record'; mode: 'create' | 'edit'; date: string; focusField?: BodyMetricField; prefillWeightKg?: number; returnToHistory?: { metric?: MetricKey } }
+  | { type: 'body-history'; metric?: MetricKey }
+  | { type: 'body-goal' }
+  | { type: 'body-method' }
   | { type: 'create'; presetPart?: string }
   | { type: 'edit-log'; logId: string }
   | { type: 'edit-entry'; logId: string; entryId: string; setNumber: number }
@@ -76,6 +109,9 @@ export default function App() {
   const [route, setRoute] = useState<Route>(() => parseHash(window.location.hash));
   const [sheet, setSheet] = useState<SheetState>(null);
   const [sheetSeq, setSheetSeq] = useState(0);
+  const [bodyPeriod, setBodyPeriod] = useState<BodyPeriod>(28);
+  const bodyPeriodRef = useRef(bodyPeriod);
+  bodyPeriodRef.current = bodyPeriod;
   const [storageIssue, setStorageIssue] = useState<string | null>(boot.loaded.error ?? null);
   // 本地原始数据校验失败时启用写入保护：禁止任何持久化覆盖原值，直到导入恢复成功
   const [storageCorrupted, setStorageCorrupted] = useState(boot.loaded.corrupted);
@@ -149,7 +185,14 @@ export default function App() {
   // Hash 路由
   useEffect(() => {
     const onHash = () => {
-      setSheet(current => current?.type === 'training-review' || current?.type === 'exercise-review' ? null : current);
+      setSheet((current) =>
+        current &&
+        (current.type === 'training-review' ||
+          current.type === 'exercise-review' ||
+          current.type.startsWith('body-'))
+          ? null
+          : current,
+      );
       setRoute(parseHash(window.location.hash));
     };
     window.addEventListener('hashchange', onHash);
@@ -221,9 +264,36 @@ export default function App() {
     () => deriveTrainingOverview(data, derivedMap, today),
     [data, derivedMap, today],
   );
-  const metabolism = useMemo(() => deriveMetabolism(data, today), [data, today]);
+  const bodyGoal = getBodyGoal(data.settings);
+  const bodyOverviewReport = useMemo(
+    () =>
+      deriveBodyChanges({
+        exercises: data.exercises,
+        bodyRecords: data.bodyRecords,
+        today,
+        period: 28,
+        goal: bodyGoal,
+      }),
+    [data.exercises, data.bodyRecords, today, bodyGoal],
+  );
+  const bodyDetailReport = useMemo(
+    () =>
+      deriveBodyChanges({
+        exercises: data.exercises,
+        bodyRecords: data.bodyRecords,
+        today,
+        period: bodyPeriod,
+        goal: bodyGoal,
+      }),
+    [data.exercises, data.bodyRecords, today, bodyPeriod, bodyGoal],
+  );
+  const hasTodayBodyRecord = useMemo(
+    () => getBodyRecords(data).some((record) => record.date === today),
+    [data.bodyRecords, today],
+  );
 
   // 写入核心数据：只有持久化成功才更新内存状态（调用方决定是否提示成功）。
+  // 写入前统一规范化身体记录/关注点与 version（1/2），杜绝 v1 夹带新字段被旧客户端覆盖丢失。
   // 本地原始数据损坏时启用写入保护，任何写入都不会覆盖原值；仅成功导入或存储恢复正常后解除。
   const persistData = useCallback(
     (next: AppData): boolean => {
@@ -231,14 +301,15 @@ export default function App() {
         notify('本地原始数据校验异常，已启用写入保护：本次操作未保存，原始数据未被覆盖。请先导出原始数据或导入备份恢复');
         return false;
       }
+      const canonical = canonicalizeAppData(next);
       try {
-        storage.setItem(DATA_KEY, JSON.stringify(next));
+        storage.setItem(DATA_KEY, JSON.stringify(canonical));
       } catch {
         return false;
       }
-      dataRef.current = next;
-      setData(next);
-      void cloudRef.current.notifyLocalSaved(next, themeRef.current);
+      dataRef.current = canonical;
+      setData(canonical);
+      void cloudRef.current.notifyLocalSaved(canonical, themeRef.current);
       return true;
     },
     [notify],
@@ -253,6 +324,11 @@ export default function App() {
 
   const openSheet = useCallback((next: NonNullable<SheetState>) => {
     setSheetSeq((n) => n + 1);
+    setSheet(next);
+  }, []);
+
+  // 抽屉内部流程切换（如历史 → 编辑、补记冲突 → 打开原记录）：不重新播放抽屉弹出动画
+  const replaceSheet = useCallback((next: NonNullable<SheetState>) => {
     setSheet(next);
   }, []);
 
@@ -273,6 +349,206 @@ export default function App() {
     refreshToday();
     navigate(HOME_HASH);
   }, [navigate, refreshToday]);
+
+  const backFromBodyChanges = useCallback(() => {
+    bodyPeriodRef.current = 28;
+    setBodyPeriod(28);
+    setSheet(null);
+    goHome();
+  }, [goHome]);
+
+  const openBodyChangesPage = useCallback(() => {
+    refreshToday();
+    navigate(BODY_HASH);
+  }, [navigate, refreshToday]);
+
+  /** 直接读取最新持久化 AppData（跨标签页 storage 事件到达前也以 localStorage 为准） */
+  const readLatestPersistedData = useCallback((): AppData => {
+    try {
+      const loaded = loadData(storage, { today: todayRef.current });
+      if (!loaded.corrupted) return loaded.data;
+    } catch {
+      // 读取异常时退回内存值；persistData 仍会拦截损坏保护或写入失败
+    }
+    return dataRef.current;
+  }, []);
+
+  const getLatestBodyRecordForDate = useCallback(
+    (date: string) => {
+      return getBodyRecords(readLatestPersistedData()).find((r) => r.date === date);
+    },
+    [readLatestPersistedData],
+  );
+
+  const getLatestLocalSnapshot = useCallback(() => {
+    let raw: string | null = null;
+    try {
+      raw = storage.getItem(DATA_KEY);
+    } catch {
+      raw = null;
+    }
+    return { data: readLatestPersistedData(), raw };
+  }, [readLatestPersistedData]);
+
+  const openBodyRecordSmart = useCallback(
+    (date: string, focusField?: BodyMetricField, returnToHistory?: { metric?: MetricKey }) => {
+      refreshToday();
+      const exists = getBodyRecords(readLatestPersistedData()).some((r) => r.date === date);
+      const next: NonNullable<SheetState> = {
+        type: 'body-record',
+        mode: exists ? 'edit' : 'create',
+        date,
+        focusField,
+        returnToHistory,
+      };
+      if (sheet?.type.startsWith('body-')) replaceSheet(next);
+      else openSheet(next);
+    },
+    [openSheet, readLatestPersistedData, refreshToday, replaceSheet, sheet],
+  );
+
+  const openBodyRecordCreate = useCallback(
+    (opts?: {
+      defaultDate?: string;
+      focusField?: BodyMetricField;
+      prefillWeightKg?: number;
+      returnToHistory?: { metric?: MetricKey };
+    }) => {
+      const nowToday = refreshToday();
+      const records = getBodyRecords(readLatestPersistedData());
+      let defaultDate = opts?.defaultDate ?? nowToday;
+      if (!opts?.defaultDate && records.some((r) => r.date === defaultDate)) {
+        // 鸽巢原理：records.length + 1 个连续本地日内必有至少一天未记录，不受固定 60 天上限限制
+        for (let i = 1; i <= records.length + 1; i += 1) {
+          const d = addCalendarDays(nowToday, -i);
+          if (!records.some((r) => r.date === d)) {
+            defaultDate = d;
+            break;
+          }
+        }
+      }
+      const next: NonNullable<SheetState> = {
+        type: 'body-record',
+        mode: 'create',
+        date: defaultDate,
+        focusField: opts?.focusField,
+        prefillWeightKg: opts?.prefillWeightKg,
+        returnToHistory: opts?.returnToHistory,
+      };
+      if (sheet?.type.startsWith('body-')) replaceSheet(next);
+      else openSheet(next);
+    },
+    [openSheet, readLatestPersistedData, refreshToday, replaceSheet, sheet],
+  );
+
+  const handleHomeRecordToday = useCallback(() => {
+    const nowToday = refreshToday();
+    openBodyRecordSmart(nowToday);
+  }, [openBodyRecordSmart, refreshToday]);
+
+  const handleConfirmProfileWeight = useCallback(() => {
+    const weightKg = dataRef.current.settings.profile?.weightKg;
+    openBodyRecordCreate({
+      defaultDate: refreshToday(),
+      focusField: 'weightKg',
+      prefillWeightKg: weightKg,
+    });
+  }, [openBodyRecordCreate, refreshToday]);
+
+  const handleSubmitBodyRecord = useCallback(
+    (input: BodyRecordSaveInput): BodyWriteResult => {
+      const nowToday = localToday();
+      refreshToday();
+      // 始终以最新持久化数据为基础做修改，避免旧内存快照回滚其他页面刚保存的训练或身体记录
+      const latestData = readLatestPersistedData();
+      if (input.mode === 'edit' && input.baseRecord !== undefined) {
+        const latestRec = getBodyRecords(latestData).find(
+          (r) => r.date === (input.originalDate ?? input.date),
+        );
+        if (
+          !latestRec ||
+          latestRec.weightKg !== input.baseRecord.weightKg ||
+          latestRec.waistCm !== input.baseRecord.waistCm
+        ) {
+          return {
+            ok: false,
+            stale: true,
+            error: '这条记录在其他页面刚有变化，已撤回本次保存，请按最新差异重新确认',
+          };
+        }
+      }
+      const result = saveBodyRecord(latestData, input, nowToday);
+      if (!result.ok) return { ok: false, error: result.error };
+      if (!persistData(result.data)) {
+        return {
+          ok: false,
+          error: '保存失败：无法写入本地存储，或本地数据写入保护已启用（原值未被覆盖）',
+        };
+      }
+      const isDetail = parseHash(window.location.hash).name === 'body';
+      const activePeriod = isDetail ? bodyPeriodRef.current : 28;
+      const windowStart = addCalendarDays(nowToday, 1 - activePeriod);
+      const outside = result.record.date < windowStart || result.record.date > nowToday;
+      if (result.outcome === 'created') {
+        notify(
+          outside
+            ? `${formatShortDate(result.record.date, nowToday)} 已补记，可在历史中查看`
+            : '记录已保存',
+        );
+      } else {
+        notify(outside ? '已修改；该日期在所选区间外，可在历史中查看' : '身体记录已更新');
+      }
+      setSheet(null);
+      return { ok: true };
+    },
+    [notify, persistData, readLatestPersistedData, refreshToday],
+  );
+
+  const handleDeleteBodyRecord = useCallback(
+    (date: string, baseRecord?: BodyRecord): BodyWriteResult => {
+      const latestData = readLatestPersistedData();
+      if (baseRecord) {
+        const latestRec = getBodyRecords(latestData).find((r) => r.date === date);
+        if (
+          !latestRec ||
+          latestRec.weightKg !== baseRecord.weightKg ||
+          latestRec.waistCm !== baseRecord.waistCm
+        ) {
+          return {
+            ok: false,
+            stale: true,
+            error: '这条记录在其他页面刚有变化，已撤回本次删除，请核对最新内容',
+          };
+        }
+      }
+      const result = deleteBodyRecord(latestData, date);
+      if (!result.ok) return { ok: false, error: result.error };
+      if (!persistData(result.data)) {
+        return { ok: false, error: '删除失败：无法写入本地存储，原记录仍保留' };
+      }
+      notify('当天身体记录已删除，训练日志不变');
+      setSheet(null);
+      return { ok: true };
+    },
+    [notify, persistData, readLatestPersistedData],
+  );
+
+  const handleSelectBodyGoal = useCallback(
+    (goal: BodyGoal) => {
+      const result = setBodyGoal(dataRef.current, goal);
+      if (!result.ok) {
+        notify(result.error);
+        return;
+      }
+      if (!persistData(result.data)) {
+        notify('关注点保存失败：无法写入本地存储，原偏好未改变');
+        return;
+      }
+      setSheet(null);
+      notify(`关注点已切换为「${BODY_GOAL_LABELS[goal]}」`);
+    },
+    [notify, persistData],
+  );
 
   // 主题切换：手动选择后写入本地偏好，优先于系统主题
   const toggleTheme = useCallback(() => {
@@ -511,11 +787,13 @@ export default function App() {
     (
       backup: NormalizedBackup,
       cloudSource?: { version: string; createdAt: string } | null,
-    ): { ok: boolean; error?: string; fallback?: SnapshotFallback } => {
+      expectedLocalDataRaw?: string | null,
+    ): { ok: boolean; error?: string; fallback?: SnapshotFallback; staleLocal?: boolean } => {
       const outcome = applyImport(storage, backup, {
         currentTheme: themeRef.current,
         currentActivePart: activePartRef.current,
         now: new Date(),
+        ...(expectedLocalDataRaw !== undefined ? { expectedDataRaw: expectedLocalDataRaw } : {}),
         onSnapshot: (snapshot) => {
           // 在写入前就保留可导出的旧快照兜底
           setLastFallback(buildSnapshotFallback(snapshot, new Date()));
@@ -561,6 +839,9 @@ export default function App() {
           activePartRef.current = restoredPart;
           setActivePart(restoredPart);
         }
+      }
+      if ('staleLocal' in outcome && outcome.staleLocal) {
+        return { ok: false, error: outcome.error, staleLocal: true };
       }
       return { ok: false, error: outcome.error, fallback: outcome.fallback };
     },
@@ -611,6 +892,104 @@ export default function App() {
   } else if (sheet?.type === 'exercise-review' && currentExercise) {
     sheetTitle = '动作复盘';
     sheetContent = <ExerciseReview exercise={currentExercise} today={today} />;
+  } else if (sheet?.type === 'body-record') {
+    sheetTitle = sheet.mode === 'edit' ? '编辑身体记录' : '记录身体数据';
+    const returnToHistory = sheet.returnToHistory;
+    sheetContent = (
+      <BodyRecordForm
+        key={`body-form-${sheet.mode}-${sheet.date}-${sheet.prefillWeightKg ?? ''}`}
+        records={getBodyRecords(data)}
+        today={today}
+        mode={sheet.mode}
+        initialDate={sheet.date}
+        focusField={sheet.focusField}
+        prefillWeightKg={sheet.prefillWeightKg}
+        getLatestRecord={getLatestBodyRecordForDate}
+        onSwitchToEdit={(date) =>
+          replaceSheet({ type: 'body-record', mode: 'edit', date, returnToHistory })
+        }
+        onSubmitSave={handleSubmitBodyRecord}
+        onSubmitDelete={handleDeleteBodyRecord}
+        onCancel={() => {
+          if (returnToHistory) replaceSheet({ type: 'body-history', metric: returnToHistory.metric });
+          else closeSheet();
+        }}
+        onNoChange={() => {
+          if (returnToHistory) replaceSheet({ type: 'body-history', metric: returnToHistory.metric });
+          else closeSheet();
+        }}
+      />
+    );
+  } else if (sheet?.type === 'body-history') {
+    const historyMetric = sheet.metric;
+    sheetTitle =
+      historyMetric === 'weight'
+        ? '体重记录'
+        : historyMetric === 'waist'
+          ? '腰围记录'
+          : '身体记录';
+    sheetContent = (
+      <BodyHistoryPanel
+        key={`body-history-${historyMetric ?? 'all'}`}
+        records={getBodyRecords(data)}
+        report={bodyDetailReport}
+        metricFilter={historyMetric}
+        today={today}
+        onSwitchMetric={(m) => replaceSheet({ type: 'body-history', metric: m })}
+        onEditRecord={(date) =>
+          replaceSheet({
+            type: 'body-record',
+            mode: 'edit',
+            date,
+            returnToHistory: { metric: historyMetric },
+          })
+        }
+        onCreateRecord={({ defaultDate, focusField }) =>
+          replaceSheet({
+            type: 'body-record',
+            mode: 'create',
+            date: defaultDate,
+            focusField,
+            returnToHistory: { metric: historyMetric },
+          })
+        }
+      />
+    );
+  } else if (sheet?.type === 'body-goal') {
+    sheetTitle = '关注什么';
+    sheetContent = (
+      <div className="space-y-1.5 pb-2" data-testid="body-goal-sheet">
+        {BODY_GOAL_OPTIONS.map((option) => {
+          const active = option.value === bodyGoal;
+          return (
+            <button
+              key={option.value}
+              type="button"
+              aria-pressed={active}
+              onClick={() => handleSelectBodyGoal(option.value)}
+              className={`flex min-h-[54px] w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition-colors ${
+                active ? 'border-subtle bg-subtle' : 'border-subtle bg-surface'
+              }`}
+              data-testid={`body-goal-option-${option.value}`}
+            >
+              <span>
+                <span className="text-primary block text-[13px] font-semibold">{option.label}</span>
+                <span className="text-secondary mt-0.5 block text-[11px]">{option.description}</span>
+              </span>
+              {active ? (
+                <Check size={18} className="text-primary shrink-0" aria-hidden="true" />
+              ) : null}
+            </button>
+          );
+        })}
+        <p className="text-secondary border-subtle border-t pt-3 text-[12px] leading-relaxed">
+          只调整查看顺序和摘要关注点。切换目标不会改写历史、事实标签、日期或分母，也不会给身体打分或宣判过去某阶段达标。
+        </p>
+      </div>
+    );
+  } else if (sheet?.type === 'body-method') {
+    sheetTitle = '比较依据';
+    sheetContent = <BodyMethodPanel timeline={bodyDetailReport.timeline} />;
   } else if (sheet?.type === 'settings') {
     sheetTitle = '设置与备份';
     sheetContent = (
@@ -620,6 +999,7 @@ export default function App() {
         getToday={() => localToday()}
         onSaveSettings={handleSaveSettings}
         onApplyImport={handleApplyImport}
+        getLatestLocalSnapshot={getLatestLocalSnapshot}
         onExportFallback={handleExportFallback}
         onNotify={notify}
         cloud={cloud}
@@ -702,7 +1082,11 @@ export default function App() {
               data={data}
               derivedMap={derivedMap}
               overview={overview}
-              metabolism={metabolism}
+              bodyReport={bodyOverviewReport}
+              hasTodayBodyRecord={hasTodayBodyRecord}
+              onOpenBodyChanges={openBodyChangesPage}
+              onOpenBodyRecord={handleHomeRecordToday}
+              onConfirmProfileWeight={handleConfirmProfileWeight}
               activePart={activePart}
               theme={theme}
               storageIssue={storageIssue}
@@ -719,6 +1103,24 @@ export default function App() {
               onOpenCreate={openCreate}
               onOpenExercise={openExercise}
               cloudStatus={cloud.statusBadge}
+            />
+          ) : route.name === 'body' ? (
+            <BodyChangesPage
+              key="body"
+              report={bodyDetailReport}
+              period={bodyPeriod}
+              onPeriodChange={(nextPeriod) => {
+                bodyPeriodRef.current = nextPeriod;
+                setBodyPeriod(nextPeriod);
+              }}
+              theme={theme}
+              onToggleTheme={toggleTheme}
+              onBack={backFromBodyChanges}
+              onOpenGoalPicker={() => openSheet({ type: 'body-goal' })}
+              onOpenMethod={() => openSheet({ type: 'body-method' })}
+              onOpenHistory={(metric) => openSheet({ type: 'body-history', metric })}
+              onOpenRecord={(date, focusField) => openBodyRecordSmart(date, focusField)}
+              onOpenExercise={openExercise}
             />
           ) : (
             <DetailPage

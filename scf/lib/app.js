@@ -13,7 +13,7 @@ const {
 const { formatOtpEmail } = require('./smtp');
 const { createBackupStore } = require('./store');
 const {
-  inspectV1BackupJson,
+  inspectBackupJson,
   isValidBackupKind,
   isValidCommitId,
   isValidDateParam,
@@ -386,7 +386,7 @@ function createApp({ config, cos, mailer, now = () => Date.now(), ipLimiter = cr
         if (!timingSafeEqualStr(actualSha, contentSha256)) {
           return jsonResponse(400, { ok: false, code: 'SHA_MISMATCH', message: '备份摘要校验不一致' }, cors);
         }
-        const inspected = inspectV1BackupJson(rawText);
+        const inspected = inspectBackupJson(rawText);
         if (!inspected.ok) {
           return jsonResponse(400, { ok: false, code: 'INVALID_BACKUP', message: inspected.error }, cors);
         }
@@ -401,6 +401,8 @@ function createApp({ config, cos, mailer, now = () => Date.now(), ipLimiter = cr
           exerciseCount: inspected.exerciseCount,
           logCount: inspected.logCount,
           bodyPartCount: inspected.bodyPartCount,
+          bodyRecordCount: inspected.bodyRecordCount,
+          formatVersion: inspected.formatVersion,
         });
         if (!saved.ok) {
           const extra = saved.retryAfter ? { ...cors, 'Retry-After': String(saved.retryAfter) } : cors;

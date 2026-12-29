@@ -11,7 +11,8 @@
     "test:watch": "vitest",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "e2e:local": "node scripts/e2e-local.mjs"
+    "e2e:local": "node scripts/e2e-local.mjs",
+    "e2e:body": "node scripts/e2e-body-changes.mjs"
   },
   "dependencies": {
     "framer-motion": "^12.43.0",

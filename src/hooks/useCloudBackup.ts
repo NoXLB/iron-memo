@@ -60,6 +60,8 @@ export interface CloudBackupController {
   overdue24h: boolean;
   hasUnbackedChanges: boolean;
   quotaUsedToday: boolean;
+  manualQuotaUsed: boolean;
+  quotaLabel: string;
   pendingBind: PendingInitialBind | null;
   history: CloudVersionSummary[];
   historyLoading: boolean;
@@ -122,6 +124,7 @@ export function useCloudBackup({
   currentHashRef.current = currentHash;
   const inFlightRef = useRef(false);
   const timerRef = useRef<number | null>(null);
+  const flushRef = useRef(false);
   const scheduleRef = useRef<() => void>(() => undefined);
 
   const commitState = useCallback(async (updater: (prev: BackupSyncState) => BackupSyncState) => {
@@ -172,8 +175,10 @@ export function useCloudBackup({
     let active = true;
     loadSyncState().then((loaded) => {
       if (!active) return;
-      stateRef.current = loaded;
-      setState(loaded);
+      // Recheck shared quotas on startup, including caches from the one-backup release.
+      const initial = { ...loaded, cachedQuota: null };
+      stateRef.current = initial;
+      setState(initial);
       setHydrated(true);
     });
     return () => {
@@ -190,9 +195,6 @@ export function useCloudBackup({
       const nowMs = Date.now();
       const latestHash = currentHashRef.current || (await computeContentHash(dataRef.current, themeRef.current));
       const hasNewerLocalEdit = Boolean(latestHash && latestHash !== submittedContentHash);
-      const today = beijingDate(nowMs);
-      const isTodayReceipt = receipt.date === today;
-
       await commitState((prev) => ({
         ...prev,
         confirmedVersion: receipt.version,
@@ -201,22 +203,7 @@ export function useCloudBackup({
         pendingCommit: null,
         dirtySince: hasNewerLocalEdit ? prev.dirtySince ?? new Date(nowMs).toISOString() : null,
         lastEditedAt: hasNewerLocalEdit ? prev.lastEditedAt : null,
-        cachedQuota:
-          prev.cachedQuota && isTodayReceipt
-            ? {
-                ...prev.cachedQuota,
-                todayDate: today,
-                dailyUsed: Math.max(prev.cachedQuota.dailyUsed, prev.cachedQuota.dailyLimit),
-              }
-            : isTodayReceipt
-              ? {
-                  todayDate: today,
-                  dailyUsed: 1,
-                  dailyLimit: 1,
-                  restoresUsed: prev.cachedQuota?.restoresUsed ?? 0,
-                  restoresLimit: prev.cachedQuota?.restoresLimit ?? 5,
-                }
-              : prev.cachedQuota,
+        cachedQuota: null, // Refresh both counters after confirmation, including idempotent retries.
         conflict: null,
         retryState: resetRetryState(),
         lastMessage: hasNewerLocalEdit
@@ -324,20 +311,19 @@ export function useCloudBackup({
       }
 
       if (res.dateHasBackup) {
-        // 当天已有另一份备份，先刷状态并标记冲突，不盲发第二份。
         const meta = await client.getLatestMeta();
-        await commitState((prev) => ({
-          ...prev,
-          pendingCommit: null,
-          cachedQuota: meta.ok ? meta.quota : prev.cachedQuota,
-          conflict:
-            meta.ok && meta.latest
-              ? buildConflictFromSummary(meta.latest, 'remote-newer')
-              : prev.conflict,
-          retryState: resetRetryState(),
-          lastMessage: '当日槽位已被另一份备份占用，请先核对版本',
-        }));
-        return;
+        if (meta.ok && meta.latest && meta.latest.version !== pending.baseVersion) {
+          const conflict = buildConflictFromSummary(meta.latest, 'remote-newer');
+          await commitState((prev) => ({
+            ...prev,
+            pendingCommit: null,
+            cachedQuota: meta.quota,
+            conflict,
+            retryState: resetRetryState(),
+            lastMessage: '云端已有更新版本，请先核对',
+          }));
+          return;
+        }
       }
 
       // 确认云端未写入，降级为 pending 以便在剩余尝试次数内继续重试。
@@ -366,8 +352,8 @@ export function useCloudBackup({
         return;
       }
       const nowMs = Date.now();
-      if (isQuotaExhaustedForToday(snapState.cachedQuota, nowMs) && !snapState.pendingCommit) {
-        setActionMessage('今日备份额度已用完（每日最多 1 份），新修改将于明日补传');
+      if (isQuotaExhaustedForToday(snapState.cachedQuota, nowMs, snapState.pendingCommit?.kind ?? kind)) {
+        setActionMessage('今日该类备份额度已用完');
         return;
       }
 
@@ -452,21 +438,14 @@ export function useCloudBackup({
         }
 
         if (res.code === 'DAILY_LIMIT') {
-          const today = beijingDate(Date.now());
           await commitState((prev) => ({
             ...prev,
             pendingCommit: null,
-            cachedQuota: {
-              todayDate: today,
-              dailyUsed: 1,
-              dailyLimit: 1,
-              restoresUsed: prev.cachedQuota?.restoresUsed ?? 0,
-              restoresLimit: prev.cachedQuota?.restoresLimit ?? 5,
-            },
+            cachedQuota: null,
             retryState: resetRetryState(),
-            lastMessage: '今日已备份（每日最多 1 份），新记录已保留本机待次日补传',
+            lastMessage: res.message,
           }));
-          setActionMessage('今日已备份，新记录将于明日自动补传');
+          setActionMessage(res.message);
           return;
         }
 
@@ -496,13 +475,18 @@ export function useCloudBackup({
         }
 
         // TOO_LARGE / INVALID / COMMIT_MISMATCH：停止自动重试，保留本地数据。
+        const unsupportedVersionByOldServer =
+          res.code === 'INVALID' && /version:\s*1/i.test(res.message);
+        const message = unsupportedVersionByOldServer
+          ? `云端服务尚未支持身体数据备份格式，本次未上传；本地数据已完整保留。请先升级 SCF 服务，或使用 JSON 导出。原提示：${res.message}`
+          : res.message;
         await commitState((prev) => ({
           ...prev,
           pendingCommit: null,
           retryState: { roundAttempts: 3, nextRetryAt: null, pausedUntilTrigger: true },
-          lastMessage: res.message,
+          lastMessage: message,
         }));
-        setActionMessage(res.message);
+        setActionMessage(message);
       } finally {
         inFlightRef.current = false;
         setInFlight(false);
@@ -515,7 +499,7 @@ export function useCloudBackup({
   // 调度器：只在条件满足时执行一次动作或安排单一计时器
   const scheduleEvaluation = useCallback(() => {
     clearScheduledTimer();
-    if (!hydrated || !configured) return;
+    if (!hydrated || !configured || !currentHashRef.current) return;
     const counts = countBackup(dataRef.current);
     const localIsEmpty = counts.exerciseCount === 0 && counts.logCount === 0;
     const decision = evaluateAutoSyncAction({
@@ -524,12 +508,14 @@ export function useCloudBackup({
       storageCorrupted: corruptedRef.current,
       inFlight: inFlightRef.current,
       online: typeof navigator === 'undefined' ? true : navigator.onLine !== false,
+      flush: flushRef.current,
       visible: typeof document === 'undefined' ? true : document.visibilityState === 'visible',
       localIsEmpty,
       currentContentHash: currentHashRef.current,
       nowMs: Date.now(),
       state: stateRef.current,
     });
+    if (decision.type !== 'fetch-meta' && !inFlightRef.current) flushRef.current = false;
     if (decision.type === 'fetch-meta') {
       void fetchMetaAndSyncState();
     } else if (decision.type === 'reconcile') {
@@ -609,6 +595,7 @@ export function useCloudBackup({
           authRef.current = true;
           setAuthenticated(true);
         }
+        flushRef.current = true;
         scheduleRef.current();
       })
       .finally(() => {
@@ -624,6 +611,7 @@ export function useCloudBackup({
     if (!configured) return;
     const wakeUp = async () => {
       if (!stateRef.current.enabled) return;
+      flushRef.current = true;
       setClockTick(Date.now());
       if (stateRef.current.retryState.pausedUntilTrigger) {
         await commitState((prev) => ({ ...prev, retryState: resetRetryState() }));
@@ -632,7 +620,10 @@ export function useCloudBackup({
     };
     const onVisible = () => {
       if (document.visibilityState === 'visible') void wakeUp();
-      else clearScheduledTimer();
+      else {
+        flushRef.current = true;
+        scheduleRef.current();
+      }
     };
     const onOnline = () => {
       void wakeUp();
@@ -845,7 +836,12 @@ export function useCloudBackup({
       setActionMessage('请先处理本机与云端版本分歧');
       return;
     }
-    // 手动触发可以解除故障暂停并立即执行（仍受每日 1 份与 30 秒 3 次限制）。
+    if (!stateRef.current.pendingCommit && stateRef.current.confirmedContentHash ===
+        await computeContentHash(dataRef.current, themeRef.current)) {
+      setActionMessage('本机数据没有变化，无需重复备份');
+      return;
+    }
+    // 手动触发可以解除故障暂停并立即执行（仍受每日手动额度与 30 秒 3 次限制）。
     if (stateRef.current.retryState.pausedUntilTrigger) {
       await commitState((prev) => ({ ...prev, retryState: resetRetryState() }));
     }
@@ -864,8 +860,8 @@ export function useCloudBackup({
   const useLocalOverConflict = useCallback(async () => {
     const conflict = stateRef.current.conflict;
     if (!conflict) return;
-    if (isQuotaExhaustedForToday(stateRef.current.cachedQuota, Date.now())) {
-      setActionMessage('今日备份额度已用完（每日最多 1 份），如需用本机覆盖云端请明日再试');
+    if (isQuotaExhaustedForToday(stateRef.current.cachedQuota, Date.now(), 'manual')) {
+      setActionMessage('今日手动备份额度已用完，如需用本机覆盖云端请明日再试');
       return;
     }
     await commitState((prev) => ({
@@ -977,6 +973,13 @@ export function useCloudBackup({
 
   const nowMs = clockTick;
   const overdue24h = state.enabled && isPendingOver24h(state, nowMs);
+  const quota = state.cachedQuota;
+  const manualQuotaUsed = isQuotaExhaustedForToday(quota, nowMs, 'manual');
+  const quotaLabel = !quota || quota.todayDate !== beijingDate(nowMs)
+    ? '等待核对今日额度'
+    : quota.autoLimit === undefined
+      ? `今日已用 ${quota.dailyUsed}/${quota.dailyLimit}`
+      : `自动 ${quota.autoUsed}/${quota.autoLimit} · 手动 ${quota.manualUsed}/${quota.manualLimit}`;
   const quotaUsedToday = isQuotaExhaustedForToday(state.cachedQuota, nowMs);
   const hasUnbackedChanges = Boolean(
     state.enabled && (state.dirtySince !== null || state.pendingCommit !== null),
@@ -1043,6 +1046,8 @@ export function useCloudBackup({
     overdue24h,
     hasUnbackedChanges,
     quotaUsedToday,
+    manualQuotaUsed,
+    quotaLabel,
     pendingBind,
     history,
     historyLoading,

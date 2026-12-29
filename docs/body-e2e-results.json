@@ -1,0 +1,85 @@
+{
+  "scope": "本地生产构建 + 本机静态服务器 /iron-memo/ 子路径模拟 + 真实 Chrome（非线上部署验证）",
+  "fixedToday": "2026-12-29",
+  "passed": 11,
+  "failed": 0,
+  "results": [
+    {
+      "name": "总览替换代谢卡、保留训练复盘、默认场景 0.1kg/−1.6cm/3/4 与双热区独立",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "测量图到原始读数编辑闭环重算 + 四天明细与原始组次 + 90 天过程高值保留",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "深色主题详情/历史/目标抽屉可读，#/body 直达刷新正常，关注点持久化",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "表现分化切减脂：腰围与较低动作同时呈现，目标不改事实标签与分母",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "资料体重确认日期入账、补腰围保留体重、取消/确认删除与 v1/v2 自动回落",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "真实下载导出含 v2 身体记录，旧 v1 导入明确警告并支持取消保留",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "真实浏览器跨午夜推进后自动重算并撤回失去依据的结论",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "320px 窄屏无横向溢出且底部操作可触达，桌面锁定 440px 居中壳层",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "跨标签页真实同步：体重确认不覆盖他页腰围，同字段冲突必须显式选择",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "跨标签页导入确认：确认展示前与写入前均核对最新本地数据，旧预览不静默覆盖",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "零动作首页入口、纯身体备份与 61 天补记、70.25 资料确认与单笔首屏精简",
+      "pass": true,
+      "detail": ""
+    }
+  ],
+  "screenshots": [
+    "docs/screenshots/body-changes-overview-light.png",
+    "docs/screenshots/body-changes-detail-light.png",
+    "docs/screenshots/body-changes-detail-light-full.png",
+    "docs/screenshots/body-changes-waist-basis-light.png",
+    "docs/screenshots/body-changes-action-proof-light.png",
+    "docs/screenshots/body-changes-90d-light.png",
+    "docs/screenshots/body-changes-detail-dark.png",
+    "docs/screenshots/body-changes-detail-dark-full.png",
+    "docs/screenshots/body-changes-history-dark.png",
+    "docs/screenshots/body-changes-goal-dark.png",
+    "docs/screenshots/body-changes-fatloss-divergence-light.png",
+    "docs/screenshots/body-changes-import-preview-light.png",
+    "docs/screenshots/body-changes-narrow-320.png",
+    "docs/screenshots/body-changes-desktop-light.png",
+    "docs/screenshots/body-rework-two-tabs-edit-confirm.png",
+    "docs/screenshots/body-rework-field-conflict.png",
+    "docs/screenshots/body-rework-stale-import-confirm.png",
+    "docs/screenshots/body-rework-empty-home-entry.png",
+    "docs/screenshots/body-rework-prefill-7025.png",
+    "docs/screenshots/body-rework-single-record-clean.png"
+  ]
+}

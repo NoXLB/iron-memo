@@ -22,6 +22,7 @@ import {
 } from './date';
 import { createUniqueId, type IdFactory } from './id';
 import { cleanUserProfile, validateUserProfile } from './metabolism';
+import { canonicalizeAppData, isBodyGoal } from './bodyRecords';
 import {
   buildLogFields,
   formatWeightMilli,
@@ -113,6 +114,9 @@ export function validateSettings(settings: Settings): ValidationResult {
   if (settings.profile !== undefined) {
     const p = validateUserProfile(settings.profile);
     if (!p.ok) return { ok: false, error: p.error };
+  }
+  if (settings.bodyGoal !== undefined && !isBodyGoal(settings.bodyGoal)) {
+    return { ok: false, error: '身体变化关注点无效' };
   }
   return { ok: true };
 }
@@ -306,6 +310,57 @@ export function deriveDayRepresentative(entries: readonly SetEntry[]): DayRepres
     rep.sideWeight = winner.latestEntry.sideWeight;
   }
   return rep;
+}
+
+/** 真实组过滤：排除 legacyOrigin 占位组（复盘、身体变化等读取组明细时共用） */
+export function realSetEntries(log: Pick<WorkoutLog, 'entries'>): SetEntry[] {
+  return (log.entries ?? []).filter((entry) => !entry.legacyOrigin);
+}
+
+/** 无 entries，或 entries 全为 legacyOrigin 占位组：视为旧版未拆组日志，只显示日期 */
+export function isUnsplitLegacyLog(log: Pick<WorkoutLog, 'entries'>): boolean {
+  return realSetEntries(log).length === 0;
+}
+
+export interface RealDayPerformance {
+  logId: string;
+  date: string;
+  representative: DayRepresentative;
+  mainEntries: SetEntry[];
+  realEntries: SetEntry[];
+  filledMainSets: number;
+  repsComplete: boolean;
+  /** 主力重量下已填组的最佳次数（未填齐时仅供参考，比较函数不会使用） */
+  bestReps: number | null;
+}
+
+/**
+ * 基于真实组推导当日主力与主力次数（供身体变化比较使用，不改原有 deriveDaySummary 口径）：
+ * - 排除 legacyOrigin 占位组后调用 deriveDayRepresentative；
+ * - 仅在同计重方式、同单位、同主力总重的真实组中检查次数是否填齐并取单组最佳；
+ * - 其他重量的组次数缺失不影响该日。
+ */
+export function deriveRealDayPerformance(log: WorkoutLog): RealDayPerformance | null {
+  const realEntries = realSetEntries(log);
+  if (realEntries.length === 0) return null;
+  const representative = deriveDayRepresentative(realEntries);
+  const mainEntries = realEntries.filter(
+    (entry) =>
+      entry.calcType === representative.calcType &&
+      entry.unit === representative.unit &&
+      weightToMilli(entry.totalWeight) === representative.totalMilli,
+  );
+  const filled = mainEntries.filter((entry) => entry.reps !== undefined);
+  return {
+    logId: log.id,
+    date: log.date,
+    representative,
+    mainEntries,
+    realEntries,
+    filledMainSets: filled.length,
+    repsComplete: mainEntries.length > 0 && filled.length === mainEntries.length,
+    bestReps: filled.length > 0 ? Math.max(...filled.map((entry) => entry.reps as number)) : null,
+  };
 }
 
 /** 汇总单条日志（含旧版无 entries 日志的无损兼容处理） */
@@ -671,10 +726,11 @@ export function updateSettings(data: AppData, settings: Settings): AppData {
     inactivityThresholdDays: settings.inactivityThresholdDays,
   };
   if (profile) nextSettings.profile = profile;
-  return {
+  if (settings.bodyGoal !== undefined) nextSettings.bodyGoal = settings.bodyGoal;
+  return canonicalizeAppData({
     ...data,
     settings: nextSettings,
-  };
+  });
 }
 
 /** 最新日志决定动作的默认类型与单位；补录旧日期不覆盖它们 */

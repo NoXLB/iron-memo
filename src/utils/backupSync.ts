@@ -75,9 +75,13 @@ export function beijingDate(nowMs: number): string {
   return new Date(nowMs + BEIJING_OFFSET_MS).toISOString().slice(0, 10);
 }
 
-export function isQuotaExhaustedForToday(cachedQuota: CloudQuota | null, nowMs: number): boolean {
+export function isQuotaExhaustedForToday(cachedQuota: CloudQuota | null, nowMs: number, kind = 'auto'): boolean {
   if (!cachedQuota) return false;
-  return cachedQuota.todayDate === beijingDate(nowMs) && cachedQuota.dailyUsed >= cachedQuota.dailyLimit;
+  if (cachedQuota.todayDate !== beijingDate(nowMs)) return false;
+  if (cachedQuota.dailyUsed >= cachedQuota.dailyLimit) return true;
+  return kind === 'manual'
+    ? (cachedQuota.manualUsed ?? 0) >= (cachedQuota.manualLimit ?? cachedQuota.dailyLimit)
+    : (cachedQuota.autoUsed ?? 0) >= (cachedQuota.autoLimit ?? cachedQuota.dailyLimit);
 }
 
 export function isPendingOver24h(state: Pick<BackupSyncState, 'dirtySince' | 'pendingCommit'>, nowMs: number): boolean {
@@ -146,6 +150,7 @@ export interface AutoSyncContext {
   inFlight: boolean;
   online: boolean;
   visible: boolean;
+  flush?: boolean;
   localIsEmpty: boolean;
   currentContentHash: string;
   nowMs: number;
@@ -178,6 +183,9 @@ export function evaluateAutoSyncAction(ctx: AutoSyncContext): AutoSyncDecision {
   // 当天缓存还没更新到今天北京日期，或尚未查过远端元数据 -> 先查状态。
   const today = beijingDate(nowMs);
   if (!state.cachedQuota || state.cachedQuota.todayDate !== today) {
+    if (state.retryState.pausedUntilTrigger) return { type: 'noop', reason: 'paused' };
+    const retryAt = state.retryState.nextRetryAt;
+    if (retryAt !== null && retryAt > nowMs) return { type: 'wait', delayMs: retryAt - nowMs };
     return { type: 'fetch-meta' };
   }
 
@@ -195,7 +203,7 @@ export function evaluateAutoSyncAction(ctx: AutoSyncContext): AutoSyncDecision {
   }
 
   // 当天额度已用完 -> 不上传，保留待传并等待次日北京零点。
-  if (isQuotaExhaustedForToday(state.cachedQuota, nowMs)) {
+  if (isQuotaExhaustedForToday(state.cachedQuota, nowMs, state.pendingCommit?.kind)) {
     return { type: 'noop', reason: 'daily-limit' };
   }
 
@@ -209,6 +217,8 @@ export function evaluateAutoSyncAction(ctx: AutoSyncContext): AutoSyncDecision {
     }
     return { type: 'upload' };
   }
+
+  if (ctx.flush) return { type: 'upload' };
 
   // 跨天遗留的待传内容（dirtySince 或 pendingCommit 属于更早的北京自然日）立即补传。
   const earliestRef = state.dirtySince ?? state.pendingCommit?.createdAt ?? null;

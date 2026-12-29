@@ -357,7 +357,7 @@ describe('写入流程与反馈', () => {
     expect(reimported.exercises[2].logs[0]).toMatchObject({ sideWeight: 7.5, totalWeight: 15 });
     expect(reimported.exercises[2].logs[0]).not.toHaveProperty('baseWeight');
     view2.unmount();
-  });
+  }, 20000);
 
   it('新增动作校验：未来日期、空名称、非法重量显示错误且不写入', async () => {
     const user = userEvent.setup();

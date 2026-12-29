@@ -5,6 +5,10 @@ export interface CloudQuota {
   todayDate: string;
   dailyUsed: number;
   dailyLimit: number;
+  autoUsed?: number;
+  autoLimit?: number;
+  manualUsed?: number;
+  manualLimit?: number;
   windowUsed?: number;
   windowLimit?: number;
   restoresUsed: number;
@@ -24,6 +28,8 @@ export interface CloudVersionSummary {
   exerciseCount?: number;
   logCount?: number;
   bodyPartCount?: number;
+  bodyRecordCount?: number;
+  formatVersion?: 1 | 2;
   metaMissing?: boolean;
   repaired?: boolean;
 }
@@ -89,7 +95,7 @@ export function isCloudBackupConfigured(): boolean {
   return getBackupApiBaseUrl() !== null;
 }
 
-/** 构造紧凑 V1 JSON（含 exportedAt，作为实际写入云端的快照原文） */
+/** 构造紧凑备份 JSON（含 exportedAt；纯训练数据为 v1，含身体记录/非默认关注点为 v2） */
 export function serializeCompactBackup(data: AppData, theme: Theme, now: Date = new Date()): string {
   return JSON.stringify(buildExportBackup(data, theme, now));
 }
