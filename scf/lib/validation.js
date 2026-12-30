@@ -66,11 +66,22 @@ function isBodyMeasurementNumber(value) {
   );
 }
 
+const TRAINING_TYPES = new Set(['weighted', 'bodyweight', 'assisted', 'timed']);
+const GOAL_STATUSES = new Set(['active', 'paused', 'ended']);
+
+function isTrainingTypeValue(value) {
+  return typeof value === 'string' && TRAINING_TYPES.has(value);
+}
+
 /**
- * Lightweight structural validation for Iron Memo v1 / v2 backup JSON before persisting to COS.
+ * Structural validation for Iron Memo v1 / v2 / v3 backup JSON before persisting to COS.
  * Client still performs full field-level validation via prepareImport() during restore.
- * v2 carries bodyRecords and/or non-default settings.bodyGoal; v1 must not carry them so old
- * clients never re-save a v1 file while silently dropping body data.
+ * - v2: bodyRecords and/or non-default settings.bodyGoal; v1 must not carry them so old
+ *   clients never re-save a v1 file while silently dropping body data.
+ * - v3: non-default trainingType, exercise goals and/or settings.restTimerEnabled; v1/v2 must
+ *   not carry these fields, and v3 must contain at least one of them.
+ * - If present, goaals/trainingType/restTimerEnabled are checked structurally; restore still
+ *   runs the full client-side validation before replacing local data.
  */
 function inspectBackupJson(compactJsonText) {
   let parsed;
@@ -82,21 +93,91 @@ function inspectBackupJson(compactJsonText) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return { ok: false, error: '备份内容必须是 JSON 对象' };
   }
-  if (parsed.version !== 1 && parsed.version !== 2) {
-    return { ok: false, error: '仅支持 version: 1 或 version: 2 的备份格式' };
+  if (parsed.version !== 1 && parsed.version !== 2 && parsed.version !== 3) {
+    return { ok: false, error: '仅支持 version: 1、2 或 3 的备份格式' };
   }
   if (!Array.isArray(parsed.bodyParts) || !Array.isArray(parsed.exercises)) {
     return { ok: false, error: '备份缺少 bodyParts 或 exercises 数组' };
   }
   let logCount = 0;
+  let hasV3Payload = false;
   for (const ex of parsed.exercises) {
     if (!ex || typeof ex !== 'object' || !Array.isArray(ex.logs)) {
       return { ok: false, error: '备份中的动作结构无效' };
+    }
+    if (ex.trainingType !== undefined) {
+      if (!isTrainingTypeValue(ex.trainingType)) {
+        return { ok: false, error: `动作训练类型无效：${String(ex.trainingType)}` };
+      }
+      if (ex.trainingType !== 'weighted') hasV3Payload = true;
+    }
+    if (ex.goals !== undefined) {
+      if (!Array.isArray(ex.goals)) {
+        return { ok: false, error: '动作的 goals 必须是数组' };
+      }
+      if (ex.goals.length > 0) hasV3Payload = true;
+      for (const goal of ex.goals) {
+        if (!goal || typeof goal !== 'object' || Array.isArray(goal)) {
+          return { ok: false, error: '目标必须是对象' };
+        }
+        if (typeof goal.id !== 'string' || goal.id.trim() === '') {
+          return { ok: false, error: '目标 ID 不能为空' };
+        }
+        if (!isTrainingTypeValue(goal.trainingType)) {
+          return { ok: false, error: '目标训练类型无效' };
+        }
+        if (!GOAL_STATUSES.has(goal.status)) {
+          return { ok: false, error: '目标状态无效' };
+        }
+        if (!Number.isInteger(goal.setCount) || goal.setCount < 1 || goal.setCount > 20) {
+          return { ok: false, error: '目标组数无效' };
+        }
+        if (!Number.isInteger(goal.minValue) || goal.minValue < 1 || goal.minValue > 9999) {
+          return { ok: false, error: '目标最低要求无效' };
+        }
+        if (goal.maxValue !== undefined && (!Number.isInteger(goal.maxValue) || goal.maxValue <= goal.minValue)) {
+          return { ok: false, error: '目标进阶要求无效' };
+        }
+        if (!isValidDateParam(goal.startDate)) {
+          return { ok: false, error: '目标生效日期无效' };
+        }
+        if (goal.endDate !== undefined && !isValidDateParam(goal.endDate)) {
+          return { ok: false, error: '目标结束日期无效' };
+        }
+      }
+    }
+    for (const log of ex.logs) {
+      if (!log || typeof log !== 'object' || Array.isArray(log)) {
+        return { ok: false, error: '备份中的训练日志结构无效' };
+      }
+      if (log.trainingType !== undefined) {
+        if (!isTrainingTypeValue(log.trainingType)) {
+          return { ok: false, error: `日志训练类型无效：${String(log.trainingType)}` };
+        }
+        if (log.trainingType !== 'weighted') hasV3Payload = true;
+      }
+      if (log.entries !== undefined) {
+        if (!Array.isArray(log.entries)) {
+          return { ok: false, error: '日志 entries 必须是数组' };
+        }
+        for (const entry of log.entries) {
+          if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+            return { ok: false, error: '日志中的组记录必须是对象' };
+          }
+          if (entry.trainingType !== undefined) {
+            if (!isTrainingTypeValue(entry.trainingType)) {
+              return { ok: false, error: `组记录训练类型无效：${String(entry.trainingType)}` };
+            }
+            if (entry.trainingType !== 'weighted') hasV3Payload = true;
+          }
+        }
+      }
     }
     logCount += ex.logs.length;
   }
 
   let bodyGoal = null;
+  let restTimerEnabled = false;
   if (parsed.settings !== undefined) {
     if (!parsed.settings || typeof parsed.settings !== 'object' || Array.isArray(parsed.settings)) {
       return { ok: false, error: 'settings 必须是对象' };
@@ -106,6 +187,15 @@ function inspectBackupJson(compactJsonText) {
         return { ok: false, error: 'settings.bodyGoal 不是有效的关注点' };
       }
       bodyGoal = parsed.settings.bodyGoal;
+    }
+    if (parsed.settings.restTimerEnabled !== undefined) {
+      if (typeof parsed.settings.restTimerEnabled !== 'boolean') {
+        return { ok: false, error: 'settings.restTimerEnabled 必须是布尔值' };
+      }
+      if (parsed.settings.restTimerEnabled) {
+        restTimerEnabled = true;
+        hasV3Payload = true;
+      }
     }
   }
 
@@ -146,6 +236,18 @@ function inspectBackupJson(compactJsonText) {
       error: 'version: 1 不能包含非空 bodyRecords 或非默认 bodyGoal（旧客户端会丢失数据），请使用 version: 2',
     };
   }
+  if (parsed.version !== 3 && hasV3Payload) {
+    return {
+      ok: false,
+      error: `version: ${parsed.version} 不能包含训练类型、个人目标或组间计时设置（旧客户端会丢失数据），请使用 version: 3`,
+    };
+  }
+  if (parsed.version === 3 && !hasV3Payload) {
+    return {
+      ok: false,
+      error: 'version: 3 不包含训练类型、个人目标或组间计时设置；纯旧数据请使用 version: 1 或 version: 2',
+    };
+  }
 
   return {
     ok: true,
@@ -154,6 +256,7 @@ function inspectBackupJson(compactJsonText) {
     logCount,
     bodyPartCount: parsed.bodyParts.length,
     bodyRecordCount,
+    ...(restTimerEnabled ? { restTimerEnabled: true } : {}),
     formatVersion: parsed.version,
   };
 }

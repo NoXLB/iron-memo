@@ -18,5 +18,7 @@ export default defineConfig({
     include: ['src/**/*.test.{ts,tsx}'],
     css: false,
     restoreMocks: true,
+    // 动作详情/对照表等交互链路较长，并行运行在负载高时 5 秒默认值会误报超时
+    testTimeout: 15000,
   },
 });

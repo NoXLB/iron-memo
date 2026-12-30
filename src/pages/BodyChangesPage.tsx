@@ -229,12 +229,12 @@ export function BodyChangesPage({
 
   const actionsSection = (
     <section
-      aria-label="动作表现"
+      aria-label="主力单组表现"
       className="surface rounded-2xl border p-3.5"
       data-testid="body-actions-panel"
     >
       <div className="flex items-center justify-between gap-2">
-        <h2 className="text-primary text-[15px] font-semibold tracking-tight">动作表现</h2>
+        <h2 className="text-primary text-[15px] font-semibold tracking-tight">主力单组表现</h2>
         <button
           type="button"
           onClick={onOpenMethod}
@@ -246,7 +246,7 @@ export function BodyChangesPage({
         </button>
       </div>
       <p className="text-secondary mt-1 text-[11px] leading-relaxed">
-        首段与末段各取最后 2 个不同训练日，比较主力重量与单组最佳次数；每个动作最多一票。
+        首段与末段各取最后 2 个不同训练日，比较主力重量与主力单组最佳次数；每个动作最多一票。整组或目标成绩独立列在动作证据下，不额外投票；新训练类型暂未比较、不挤入分母。
       </p>
 
       {report.down > 0 ? (

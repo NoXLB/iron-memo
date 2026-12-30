@@ -103,7 +103,7 @@ export function ActionEvidenceRow({
                     </span>
                     <span className="text-secondary">
                       <strong className="text-primary font-medium">
-                        {formatWeightMilli(weightToMilli(entry.totalWeight))} {entry.unit}
+                        {formatWeightMilli(weightToMilli(entry.totalWeight ?? 0))} {entry.unit}
                         {entry.reps !== undefined ? ` × ${entry.reps} 次` : ' · 未填次数'}
                       </strong>{' '}
                       · {formatFeeling(entry.feeling)}
@@ -159,6 +159,8 @@ export function ActionEvidenceRow({
 
       {expanded ? (
         <div className="pb-3 text-[12px]" data-testid={`body-action-detail-${item.exerciseId}`}>
+          {item.first.length === 0 && item.last.length === 0 ? null : (
+            <>
           <div>
             <p className="text-secondary mb-1.5 text-[11px] font-medium tabular-nums">
               首段 {formatDateRangeShort(timeline.firstStart, timeline.firstEnd, timeline.today)}
@@ -182,6 +184,19 @@ export function ActionEvidenceRow({
               </p>
             ) : null}
           </div>
+            </>
+          )}
+
+          {item.extraNotes && item.extraNotes.length > 0 ? (
+            <div className="bg-app mt-2 rounded-lg px-2.5 py-2" data-testid={`body-extra-evidence-${item.exerciseId}`}>
+              <p className="text-secondary text-[11px] font-medium">其他动作证据（整组 / 目标成绩，不额外投票）</p>
+              <ul className="text-primary mt-1 space-y-0.5 text-[11px] leading-relaxed">
+                {item.extraNotes.map((note) => (
+                  <li key={note}>· {note}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
 
           <p className="text-secondary mt-2 leading-relaxed">{item.why}</p>
 

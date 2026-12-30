@@ -1,11 +1,18 @@
 import { useMemo, useState } from 'react';
-import type { Exercise } from '../types';
+import type { Exercise, Settings, TrainingType } from '../types';
 import {
   heaviest, isLoad, loadHistories, performance, trainingReview,
   type LoadHistory, type ReviewDay,
 } from '../utils/review';
 import { CALC_TYPE_LABELS } from '../utils/weight';
 import { EFFORT_LABELS, EFFORT_LEVELS } from '../utils/workout';
+import { formatDuration, TRAINING_TYPE_LABELS, usesWeight } from '../utils/trainingTypes';
+import {
+  PROGRESS_KIND_LABELS,
+  recentProgress,
+  type ProgressAchievement,
+  type ProgressEvidenceDay,
+} from '../utils/progress';
 
 const layout = 'text-primary space-y-5 pt-2 text-[13px] leading-relaxed tabular-nums [overflow-wrap:anywhere]';
 const heading = 'mb-2 text-sm font-semibold';
@@ -14,11 +21,20 @@ const row = 'border-subtle border-b py-2.5';
 const empty = <p className="text-secondary py-6 text-sm">记录第一组后，就能查看训练天数、组数和体感。填上次数，还能追踪同重量表现和个人纪录。</p>;
 
 function equipment(group: LoadHistory) {
-  return group.calcType === 'dumbbell' ? '哑铃双侧总重' : CALC_TYPE_LABELS[group.calcType];
+  if (group.trainingType === 'bodyweight') return '自重';
+  if (group.trainingType === 'timed') return '计时';
+  if (group.trainingType === 'assisted') return '辅助 · 固定器械';
+  return group.calcType === 'dumbbell' ? '哑铃双侧总重' : CALC_TYPE_LABELS[group.calcType ?? 'machine'];
 }
 
 function load(group: LoadHistory) {
-  return group.weight + ' ' + group.unit;
+  if (group.trainingType === 'bodyweight') return '自重';
+  if (group.trainingType === 'timed') return '计时';
+  return (group.trainingType === 'assisted' ? '辅助 ' : '') + group.weight + ' ' + group.unit;
+}
+
+function scoreText(value: number, type: TrainingType) {
+  return type === 'timed' ? formatDuration(value) : value + ' 次';
 }
 
 function effort(day: ReviewDay) {
@@ -29,55 +45,61 @@ function effort(day: ReviewDay) {
   return day.sets.length + ' 组 · ' + labels.join(' / ');
 }
 
-function SetList({ day }: { day: ReviewDay }) {
+function SetList({ day, type }: { day: ReviewDay; type: TrainingType }) {
   return <ol className="bg-app mt-2 space-y-1 rounded-lg px-3 py-2 text-xs">
     {day.sets.map(set => <li key={set.id} className="grid grid-cols-3">
       <span>第 {set.position} 组</span>
-      <span>{set.reps ? set.reps + ' 次' : '未填次数'}</span>
+      <span>
+        {type === 'timed'
+          ? set.durationSec !== undefined ? formatDuration(set.durationSec) : '未填时长'
+          : set.reps ? set.reps + ' 次' : '未填次数'}
+      </span>
       <span className="text-secondary text-right">{set.feeling ? EFFORT_LABELS[set.feeling] : '未标体感'}</span>
     </li>)}
   </ol>;
 }
 
-function DayRow({ day, peak }: { day: ReviewDay; peak?: number }) {
+function DayRow({ day, peak, type }: { day: ReviewDay; peak?: number; type: TrainingType }) {
   if (!day.sets.length) return <p className={row}>{day.date} · 旧记录，未拆组</p>;
   return <details className={row}>
     <summary className="cursor-pointer">
       {day.date}
       {peak && day.best ? <>
-        <strong className="float-right">{day.best} 次</strong>
+        <strong className="float-right">{scoreText(day.best, type)}</strong>
         <span className="bg-subtle mx-3 inline-block h-1.5 w-1/4 overflow-hidden rounded-full align-middle">
           <span className="block h-full bg-[var(--chart-line)]" style={{ width: day.best / peak * 100 + '%' }} />
         </span>
       </> : null}
       <span className={'block ' + note}>{effort(day)}</span>
-      {peak && day.filled < day.sets.length && <span className={note}>已填次数 {day.filled}/{day.sets.length} 组</span>}
+      {peak && day.filled < day.sets.length && <span className={note}>已填 {type === 'timed' ? '时长' : '次数'} {day.filled}/{day.sets.length} 组</span>}
     </summary>
-    <SetList day={day} />
+    <SetList day={day} type={type} />
   </details>;
 }
 
 function SameWeight({ group, today }: { group: LoadHistory; today: string }) {
   const { latest, prior, recent, other, compareTotals } = performance(group);
   const first = group.days[0];
+  const type = group.trainingType;
   const partial = recent.some(d => d.filled < d.sets.length);
-  const label = partial ? '已填次数的单组最佳' : '单组最佳';
-  const custom = !isLoad(group.unit);
+  const thing = type === 'timed' ? '时长' : '次数';
+  const label = partial ? `已填${thing}的单组最佳` : type === 'timed' ? '单组最长' : '单组最佳';
+  const custom = usesWeight(type) && !isLoad(group.unit);
   const rows = (days: ReviewDay[]) => days.map(day =>
-    <DayRow key={day.date} day={day} peak={custom ? undefined : group.best ?? 1} />);
+    <DayRow key={day.date} day={day} peak={custom ? undefined : group.best ?? 1} type={type} />);
   return <section>
-    <h3 className={heading}>{custom ? '原单位记录' : '同重量表现'} · {group.days.length} 天</h3>
+    <h3 className={heading}>{custom ? '原单位记录' : `${TRAINING_TYPE_LABELS[type]}表现`} · {group.days.length} 天</h3>
     {first.date === today && <p className={note}>今天截至目前 · {effort(first)}</p>}
     {custom || !latest ? rows(group.days) : <>
       <p className="mb-2 text-[15px] font-medium">
-        {prior ? <>{label}从 {prior.best} 次到 {latest.best} 次。
-          {compareTotals && <>同样做了 {latest.sets.length} 组，合计从 {prior.total} 次到 {latest.total} 次。</>}
-        </> : <>{label} {latest.best} 次，作为首次基准。下次填写次数后可对比。</>}
+        {prior ? <>{label}从 {scoreText(prior.best as number, type)}到 {scoreText(latest.best as number, type)}。
+          {compareTotals && <>同样做了 {latest.sets.length} 组，合计从 {scoreText(prior.total as number, type)}到 {scoreText(latest.total as number, type)}。</>}
+        </> : <>{label} {scoreText(latest.best as number, type)}，作为首次基准。下次填写{thing}后可对比。</>}
       </p>
       <p className={note}>
-        {prior && <>{prior.date}（{prior.best} 次） → </>}{latest.date}（{latest.best} 次）
+        {prior && <>{prior.date}（{scoreText(prior.best as number, type)}） → </>}{latest.date}（{scoreText(latest.best as number, type)}）
       </p>
-      <h4 className="mt-4 font-medium">最近 {recent.length} 个有次数的训练日 · {label}</h4>
+      <h4 className="mt-4 font-medium">最近 {recent.length} 个有{thing}的训练日 · {label}</h4>
       {rows(recent)}
       {other.length > 0 && <details className="mt-3">
         <summary className="text-secondary cursor-pointer">其他训练日 · {other.length} 天</summary>
@@ -87,14 +109,53 @@ function SameWeight({ group, today }: { group: LoadHistory; today: string }) {
   </section>;
 }
 
-export function ExerciseReview({ exercise, today }: { exercise: Exercise; today: string }) {
+function EvidenceSets({ days }: { days: ProgressEvidenceDay[] }) {
+  return <>
+    {days.map((day) => <div key={day.logId + day.label} className="mt-2">
+      <p className={note}>{day.label} · {day.date}{day.legacy ? ' · 旧记录，未拆组' : ''}</p>
+      {!day.legacy && <ol className="bg-app mt-1 space-y-1 rounded-lg px-3 py-2 text-xs">
+        {day.sets.map((set) => <li key={set.setNumber} className="grid grid-cols-3">
+          <span>组 {set.setNumber}</span>
+          <span>{set.value === null ? '未填' : set.value + '（原始值）'}</span>
+          <span className="text-secondary text-right">{set.feeling ? EFFORT_LABELS[set.feeling] : '未标体感'}</span>
+        </li>)}
+      </ol>}
+    </div>)}
+  </>;
+}
+
+function ProgressRow({ item }: { item: ProgressAchievement }) {
+  return <details className={row}>
+    <summary className="cursor-pointer font-semibold">
+      {item.date} · {item.headline}
+      <span className={note}>{PROGRESS_KIND_LABELS[item.kind]} · 查看比较组与原始数值</span>
+    </summary>
+    <p className="mt-1">{item.detail}</p>
+    <p className={note}>计入组号：第 {item.setNumbers.join('、')} 组（{item.conditionLabel}）</p>
+    <EvidenceSets days={item.evidence} />
+  </details>;
+}
+
+function RecentProgress({ exercise, settings }: { exercise: Exercise; settings: Pick<Settings, 'inactivityThresholdDays'> }) {
+  const items = useMemo(() => recentProgress(exercise, settings), [exercise, settings]);
+  return <section data-testid="recent-progress">
+    <h3 className={heading}>最近的进步</h3>
+    <p className={note}>除了刷新单组纪录，还记录整组完成、后几组变化、体感变化等已完成的事实。每条保留原始日期与比较组。</p>
+    {items.length === 0
+      ? <p className={`${note} mt-2`}>还没有记录到这类进步。填齐前三组次数后，会先建立基准，下次提高时显示。</p>
+      : items.map((item) => <ProgressRow key={item.id} item={item} />)}
+  </section>;
+}
+
+export function ExerciseReview({ exercise, today, settings = { inactivityThresholdDays: 30 } }: { exercise: Exercise; today: string; settings?: Pick<Settings, 'inactivityThresholdDays'> }) {
   const { main, groups } = useMemo(() => loadHistories(exercise.logs), [exercise.logs]);
   const [key, setKey] = useState('');
   const group = groups.find(item => item.key === key) ?? main;
   if (!group || !main) return empty;
-  const peak = isLoad(group.unit) && heaviest(groups, group);
+  const peak = group.trainingType === 'weighted' && isLoad(group.unit) ? heaviest(groups, group) : undefined;
   const first = peak && (peak.matches.at(-1) ?? peak.days.filter(d => d.sets.length).at(-1));
   return <div className={layout}>
+    <RecentProgress exercise={exercise} settings={settings} />
     <div>
       <p className="mb-2 font-medium">{exercise.name} · 最近主力 {equipment(main)} {load(main)}</p>
       <select aria-label="选择训练重量" value={group.key} onChange={event => setKey(event.target.value)}
@@ -103,7 +164,7 @@ export function ExerciseReview({ exercise, today }: { exercise: Exercise; today:
       </select>
     </div>
     <SameWeight key={group.key} group={group} today={today} />
-    {isLoad(group.unit) && <section>
+    {group.trainingType === 'weighted' && isLoad(group.unit) && <section>
       <h3 className={heading}>单组纪录与重复达成</h3>
       {peak && first ? <div className="bg-app mb-3 rounded-xl p-3">
         <p className={note}>历史最重单组 · {equipment(peak)}</p>
@@ -125,14 +186,19 @@ type Change = Report['breakthroughs'][number]['records'][number];
 
 function recordText({ kind, before, after }: Change) {
   const group = after.group;
-  return equipment(group) + ' · ' + (kind === 'weight'
-    ? '最重单组 ' + before.group.weight + ' → ' + load(group)
-    : load(group) + ([before, after].some(r => r.day.filled < r.day.sets.length)
-      ? ' 已填次数的单组最佳 ' : ' 单组最佳 ') + before.day.best + ' → ' + after.day.best + ' 次');
+  const type = group.trainingType;
+  if (kind === 'weight') {
+    return equipment(group) + ' · 最重单组 ' + before.group.weight + ' → ' + load(group);
+  }
+  const partialText = [before, after].some(r => r.day.filled < r.day.sets.length)
+    ? ` 已填${type === 'timed' ? '时长' : '次数'}的单组最佳 ` : type === 'timed' ? ' 单组最长 ' : ' 单组最佳 ';
+  return equipment(group) + ' · ' + load(group) + partialText +
+    scoreText(before.day.best as number, type) + ' → ' + scoreText(after.day.best as number, type);
 }
 
-function Breakthroughs({ breakthroughs }: Pick<Report, 'breakthroughs'>) {
-  if (!breakthroughs.length) return null;
+function Breakthroughs({ report }: { report: Report }) {
+  const { breakthroughs, otherProgress } = report;
+  if (!breakthroughs.length && !otherProgress.length) return null;
   return <section>
     <h3 className={heading}>近 28 天的动作突破</h3>
     {breakthroughs.map(({ exercise, records }) => {
@@ -145,15 +211,32 @@ function Breakthroughs({ breakthroughs }: Pick<Report, 'breakthroughs'>) {
           <span className={note}>{records.length} 项新高 · 查看日期与原始组次</span>
         </summary>
         {records.map((record, i) => <div key={i} className="mt-3">
-          <p className="font-semibold">{record.kind === 'weight' ? '单组重量新高' : '同重次数新高'}</p>
+          <p className="font-semibold">{record.kind === 'weight' ? '单组重量新高' : record.after.group.trainingType === 'timed' ? '单组时长新高' : '同重次数新高'}</p>
           <p>{recordText(record)}</p>
           {[record.before, record.after].map(({ group, day }) => <div key={day.date} className="mt-2">
-            <p className={note}>{day.date} · {load(group)} · 已填次数 {day.filled}/{day.sets.length} 组</p>
-            <SetList day={day} />
+            <p className={note}>{day.date} · {load(group)} · 已填{group.trainingType === 'timed' ? '时长' : '次数'} {day.filled}/{day.sets.length} 组</p>
+            <SetList day={day} type={group.trainingType} />
           </div>)}
         </div>)}
       </details>;
     })}
+    {otherProgress.length > 0 && <>
+      <h4 className="mt-3 mb-1 text-[13px] font-semibold">其他进步</h4>
+      <p className={note}>整组完成、后几组变化、体感变化等，不刷新单组纪录也算进步。按达成日期计入本期，按动作合并。</p>
+      {otherProgress.map(({ exercise, items }) => <details key={exercise.id} className={row} data-testid={`other-progress-${exercise.id}`}>
+        <summary className="cursor-pointer font-semibold">
+          {exercise.name}
+          <span className="block font-medium">{items[0].headline}</span>
+          <span className={note}>{items.length} 项其他进步 · 查看日期与原始组次</span>
+        </summary>
+        {items.map((item) => <div key={item.id} className="mt-3">
+          <p className="font-semibold">{item.date} · {item.headline}</p>
+          <p>{item.detail}</p>
+          <p className={note}>计入组号：第 {item.setNumbers.join('、')} 组（{item.conditionLabel}）</p>
+          <EvidenceSets days={item.evidence} />
+        </div>)}
+      </details>)}
+    </>}
   </section>;
 }
 
@@ -182,8 +265,8 @@ function Distribution({ name, pair, comparable }: { name: string; pair: Pair; co
   </div>;
 }
 
-export function TrainingReview({ exercises, today }: { exercises: Exercise[]; today: string }) {
-  const report = useMemo(() => trainingReview(exercises), [exercises]);
+export function TrainingReview({ exercises, today, settings = { inactivityThresholdDays: 30 } }: { exercises: Exercise[]; today: string; settings?: Pick<Settings, 'inactivityThresholdDays'> }) {
+  const report = useMemo(() => trainingReview(exercises, settings), [exercises, settings]);
   if (!report) return empty;
   const { all, parts, comparable, start, end, previousStart, previousEnd } = report;
   return <div className={layout}>
@@ -192,7 +275,7 @@ export function TrainingReview({ exercises, today }: { exercises: Exercise[]; to
       <p>本期　{start} 至 {end}</p>
       <p className="text-secondary">前期　{previousStart} 至 {previousEnd}</p>
     </header>
-    <Breakthroughs breakthroughs={report.breakthroughs} />
+    <Breakthroughs report={report} />
     <section>
       <h3 className={heading}>训练频率与部位分布</h3>
       <p className={note}>已记录组数包含轻松组。各部位只按练到该部位的天数计算平均值。</p>
@@ -205,7 +288,7 @@ export function TrainingReview({ exercises, today }: { exercises: Exercise[]; to
       <h3 className={heading}>记录完整度</h3>
       {[all.previous, all.current].map((stats, i) => stats.days > 0 && <div className={row} key={i}>
         <p className="font-medium">{i ? '本期' : '前期'} · {stats.first}{stats.days > 1 && ' 至 ' + stats.last}</p>
-        <p>{stats.legacy} 条日志未拆组 · {stats.sets ? stats.filled + '/' + stats.sets + ' 组填了次数' : '暂无逐组明细'}</p>
+        <p>{stats.legacy} 条日志未拆组 · {stats.sets ? stats.filled + '/' + stats.sets + ' 组填了次数或时长' : '暂无逐组明细'}</p>
         <p>{stats.marked ? stats.marked + '/' + stats.sets + ' 组标了体感，吃力 ' + stats.hard + ' 组，占已标体感组的 ' + stats.hardPercent + '%' : '未标体感'}</p>
       </div>)}
     </section>

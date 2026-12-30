@@ -41,7 +41,7 @@ export function BodyMethodPanel({ timeline }: BodyMethodPanelProps) {
       </section>
 
       <section className="space-y-1.5">
-        <h3 className="font-semibold">动作表现</h3>
+        <h3 className="font-semibold">主力单组表现</h3>
         <p className="text-secondary">
           候选为观察期内练过的动作，按动作 ID 去重；每个动作取首段最后 2 个、末段最后 2 个不同训练日（同日多组算一天），不跳过较差或缺日子的日期凑样本。
         </p>

@@ -472,7 +472,7 @@ function createBackupStore({ cos, config, now = () => Date.now() }) {
       const parsed = JSON.parse(rawText);
       if (parsed && typeof parsed === 'object') {
         bodyPartCount = Array.isArray(parsed.bodyParts) ? parsed.bodyParts.length : undefined;
-        if (parsed.version === 1 || parsed.version === 2) formatVersion = parsed.version;
+        if (parsed.version === 1 || parsed.version === 2 || parsed.version === 3) formatVersion = parsed.version;
         if (Array.isArray(parsed.bodyRecords)) bodyRecordCount = parsed.bodyRecords.length;
         if (Array.isArray(parsed.exercises)) {
           exerciseCount = parsed.exercises.length;

@@ -1,8 +1,9 @@
-import { ArrowUp, ChevronRight, RefreshCw, TriangleAlert } from 'lucide-react';
+import { ArrowUp, ChevronRight, RefreshCw, Target, TriangleAlert } from 'lucide-react';
 import type { TrainingOverview } from '../utils/status';
 import type { BodyChangesReport } from '../utils/bodyChanges';
 import { EFFORT_LABELS } from '../utils/workout';
 import { formatWeightMilli } from '../utils/weight';
+import { formatAchievement, formatDurationClock } from '../utils/trainingTypes';
 import { BodyChangesCard } from './BodyChangesCard';
 
 interface OverviewPanelProps {
@@ -189,6 +190,12 @@ export function OverviewPanel({
                       <span className="text-primary font-semibold">
                         {formatWeightMilli(derived.currentStage.totalMilli)} {derived.currentStage.unit}
                       </span>
+                    ) : derived.trainingType !== 'weighted' && derived.typeState.lastBest !== null ? (
+                      <span className="text-primary font-semibold">
+                        {derived.trainingType === 'timed'
+                          ? formatDurationClock(derived.typeState.lastBest)
+                          : formatAchievement(derived.typeState.lastBest, derived.trainingType)}
+                      </span>
                     ) : null}
                     {setsCount !== null ? (
                       <span className="text-secondary">· {setsCount}组</span>
@@ -301,11 +308,13 @@ export function OverviewPanel({
           <ul className="divide-y divide-[var(--border-subtle)]">
             {overview.alerts.map((alert) => {
               const badgeClass =
-                alert.kind === 'increase'
-                  ? 'text-amber'
-                  : alert.kind === 'overload'
-                    ? 'text-danger'
-                    : 'text-primary';
+                alert.kind === 'goal'
+                  ? 'text-green'
+                  : alert.kind === 'increase'
+                    ? 'text-amber'
+                    : alert.kind === 'overload'
+                      ? 'text-danger'
+                      : 'text-primary';
               return (
                 <li key={alert.exercise.id}>
                   <button
@@ -315,7 +324,9 @@ export function OverviewPanel({
                     className="card-press flex w-full items-center justify-between gap-2 rounded-lg py-2 text-left"
                   >
                     <div className="flex min-w-0 items-center gap-1.5 text-[12px]">
-                      {alert.kind === 'increase' ? (
+                      {alert.kind === 'goal' ? (
+                        <Target size={13} strokeWidth={1.9} className="text-green shrink-0" aria-hidden="true" />
+                      ) : alert.kind === 'increase' ? (
                         <ArrowUp size={13} strokeWidth={2.2} className="text-amber shrink-0" aria-hidden="true" />
                       ) : alert.kind === 'overload' ? (
                         <TriangleAlert size={13} strokeWidth={2} className="text-danger shrink-0" aria-hidden="true" />
@@ -327,6 +338,13 @@ export function OverviewPanel({
                         ·
                       </span>
                       <span className="text-primary truncate font-medium">{alert.exercise.name}</span>
+                      {alert.derived.trainingType !== 'weighted' && alert.derived.typeState.lastBest !== null ? (
+                        <span className="text-secondary shrink-0 tabular-nums">
+                          {alert.derived.trainingType === 'timed'
+                            ? formatDurationClock(alert.derived.typeState.lastBest)
+                            : formatAchievement(alert.derived.typeState.lastBest, alert.derived.trainingType)}
+                        </span>
+                      ) : null}
                       {alert.derived.currentStage ? (
                         <span className="text-secondary shrink-0 tabular-nums">
                           {formatWeightMilli(alert.derived.currentStage.totalMilli)} {alert.derived.currentStage.unit}

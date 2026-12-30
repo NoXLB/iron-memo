@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle } from 'lucide-react';
-import type { AppData, CalcType, EffortLevel, Exercise, SetEntry, WorkoutLog } from '../types';
+import type { AppData, CalcType, EffortLevel, Exercise, SetEntry, TrainingType, WorkoutLog } from '../types';
 import {
   CALC_TYPE_LABELS,
   formatWeightMilli,
@@ -17,11 +17,23 @@ import {
   deriveDaySummary,
   renameBodyPart,
   renameExercise,
+  rescheduleLog,
   saveLog,
   simulateLogDraft,
   updateSetEntry,
   type SaveLogResult,
 } from '../utils/workout';
+import {
+  TRAINING_TYPES,
+  TRAINING_TYPE_LABELS,
+  formatDurationInput,
+  getEntryTrainingType,
+  getLogTrainingType,
+  getTrainingType,
+  parseDurationInput,
+  usesWeight,
+} from '../utils/trainingTypes';
+import { currentGoalOf, describeGoalRule, endGoal, goalIncompatibleWithType } from '../utils/goals';
 import { validateTrainingDate } from '../utils/date';
 import { ConfirmDialog } from './Sheet';
 import { useWeightInput, WeightFields, WeightPreview } from './WeightFields';
@@ -31,6 +43,7 @@ export type LogFormMode = 'create-exercise' | 'edit-log' | 'edit-entry';
 export interface FormInitialValues {
   name?: string;
   bodyPart?: string;
+  trainingType?: TrainingType;
   calcType?: CalcType;
   unit?: string;
   weight?: string;
@@ -39,6 +52,7 @@ export interface FormInitialValues {
   date?: string;
   feeling?: EffortLevel;
   reps?: string;
+  durationSec?: string;
   setCount?: number;
 }
 
@@ -48,6 +62,10 @@ export interface LogCommitInfo {
   logId: string;
   outcome: 'created' | 'updated' | 'overwritten';
   bodyPart: string;
+  /** 仅修正日期的整日改期（保留各组并整体重算） */
+  rescheduled?: boolean;
+  /** edit-entry 模式对应的组 ID（供编辑后撤销恢复原值） */
+  entryId?: string | null;
 }
 
 export interface PartChangeInfo {
@@ -79,16 +97,28 @@ interface LogFormProps {
 }
 
 function logToFormValues(log: WorkoutLog): FormInitialValues {
+  const type = getLogTrainingType(log);
+  if (!usesWeight(type)) {
+    const single = log.entries && log.entries.length === 1 ? log.entries[0] : undefined;
+    return {
+      trainingType: type,
+      calcType: 'machine',
+      unit: 'kg',
+      date: log.date,
+      feeling: single?.feeling,
+      reps: single?.reps !== undefined ? String(single.reps) : '',
+      durationSec: single?.durationSec !== undefined ? formatDurationInput(single.durationSec) : '',
+    };
+  }
   const summaryFeeling = log.entries && log.entries.length > 0
     ? deriveDaySummary(log).representative.feeling ?? undefined
     : undefined;
-  const singleReps =
-    log.entries && log.entries.length === 1 && log.entries[0].reps !== undefined
-      ? String(log.entries[0].reps)
-      : '';
+  const single = log.entries && log.entries.length === 1 ? log.entries[0] : undefined;
+  const singleReps = single && single.reps !== undefined ? String(single.reps) : '';
   const values: FormInitialValues = {
-    calcType: log.calcType,
-    unit: log.unit,
+    trainingType: type,
+    calcType: log.calcType ?? 'machine',
+    unit: log.unit ?? 'kg',
     date: log.date,
     ...weightToInputs(log),
     feeling: summaryFeeling,
@@ -99,7 +129,7 @@ function logToFormValues(log: WorkoutLog): FormInitialValues {
 
 function describeLogForConfirm(log: WorkoutLog): string {
   const formula =
-    log.calcType === 'machine'
+    log.calcType === 'machine' || log.calcType === undefined
       ? '固定器械'
       : log.calcType === 'barbell'
         ? `空杆 ${formatWeightMilli(Math.round((log.baseWeight ?? 0) * 1000))} + 单边 ${formatWeightMilli(
@@ -109,19 +139,26 @@ function describeLogForConfirm(log: WorkoutLog): string {
   const repFeeling =
     log.entries && log.entries.length > 0 ? deriveDaySummary(log).representative.feeling : null;
   const feelText = repFeeling ? ` · ${EFFORT_LABELS[repFeeling]}` : '';
-  return `${log.date} · ${CALC_TYPE_LABELS[log.calcType]} · ${formula} · 总重 ${formatWeightMilli(
+  const calcLabel = log.trainingType === 'bodyweight' ? '自重' : log.trainingType === 'timed' ? '计时' : CALC_TYPE_LABELS[log.calcType ?? 'machine'];
+  if (!log.calcType || log.totalWeight === undefined) {
+    return `${log.date} · ${calcLabel}`;
+  }
+  return `${log.date} · ${calcLabel} · ${formula} · 总重 ${formatWeightMilli(
     Math.round(log.totalWeight * 1000),
   )} ${log.unit}${feelText}`;
 }
 
 function entryToFormValues(entry: SetEntry, date: string): FormInitialValues {
+  const type = getEntryTrainingType(entry);
   return {
-    calcType: entry.calcType,
-    unit: entry.unit,
+    trainingType: type,
+    calcType: entry.calcType ?? 'machine',
+    unit: entry.unit ?? 'kg',
     date,
     ...weightToInputs(entry),
     feeling: entry.feeling,
     reps: entry.reps !== undefined ? String(entry.reps) : '',
+    durationSec: entry.durationSec !== undefined ? formatDurationInput(entry.durationSec) : '',
   };
 }
 
@@ -166,11 +203,32 @@ export function LogForm({
   const weightInput = useWeightInput(baseValues);
   const { calcType, unit, values, preview } = weightInput;
   const { weight, baseWeight, sideWeight } = values;
+  const [trainingType, setTrainingType] = useState<TrainingType>(
+    baseValues.trainingType ??
+      (mode === 'create-exercise'
+        ? 'weighted'
+        : editingLog
+          ? getLogTrainingType(editingLog)
+          : editingEntry
+            ? getEntryTrainingType(editingEntry)
+            : 'weighted'),
+  );
+  const weightBased = usesWeight(trainingType);
+  const timed = trainingType === 'timed';
+  const [durationText, setDurationText] = useState<string>(baseValues.durationSec ?? '');
   const [date, setDate] = useState(baseValues.date ?? getToday());
   const isEditMode = mode === 'edit-log' || mode === 'edit-entry';
   const initialFeeling: EffortLevel | undefined = isEditMode ? baseValues.feeling : undefined;
   const [repsText, setRepsText] = useState<string>(baseValues.reps ?? '');
   const [setCount, setSetCount] = useState<number>(baseValues.setCount ?? 1);
+
+  function changeTrainingType(next: TrainingType) {
+    if (isEditMode || next === trainingType) return;
+    setTrainingType(next);
+    if (next === 'assisted') weightInput.changeCalcType('machine');
+    if (next !== 'timed') setDurationText('');
+    setErrors([]);
+  }
   const [errors, setErrors] = useState<string[]>([]);
   const [simulationDismissed, setSimulationDismissed] = useState(false);
   const [pendingOverwrite, setPendingOverwrite] = useState<{
@@ -200,6 +258,7 @@ export function LogForm({
   }, [date, calcType, unit, weight, baseWeight, sideWeight, setCount, repsText]);
 
   const simulation = useMemo(() => {
+    if (!weightBased) return null;
     if (mode !== 'edit-log' || !exerciseId || !logId) return null;
     if (!validateTrainingDate(date, today).ok || !preview.ok) return null;
     return simulateLogDraft(data, {
@@ -207,7 +266,15 @@ export function LogForm({
       values: { weight, baseWeight, sideWeight },
       today, feeling: initialFeeling, setCount: 1,
     });
-  }, [mode, data, exerciseId, logId, date, calcType, unit, weight, baseWeight, sideWeight, today, preview.ok, initialFeeling]);
+  }, [weightBased, mode, data, exerciseId, logId, date, calcType, unit, weight, baseWeight, sideWeight, today, preview.ok, initialFeeling]);
+
+  function parseOptionalDuration(): { ok: true; value: number | undefined } | { ok: false; error: string } {
+    const trimmed = durationText.trim();
+    if (trimmed === '') return { ok: true, value: undefined };
+    const parsed = parseDurationInput(trimmed);
+    if (!parsed.ok) return { ok: false, error: parsed.error };
+    return { ok: true, value: parsed.value };
+  }
 
   function parseOptionalReps(): { ok: true; value: number | undefined } | { ok: false; error: string } {
     const trimmed = repsText.trim();
@@ -239,6 +306,13 @@ export function LogForm({
       setErrors([repsCheck.error]);
       return;
     }
+    const durationCheck = parseOptionalDuration();
+    if (!durationCheck.ok) {
+      setErrors([durationCheck.error]);
+      return;
+    }
+    const repsValue = timed ? undefined : repsCheck.value;
+    const durationValue = timed ? durationCheck.value : undefined;
 
     if (mode === 'create-exercise') {
       savingRef.current = true;
@@ -249,13 +323,15 @@ export function LogForm({
           {
             name,
             bodyPart,
-            calcType,
-            unit,
-            values,
+            trainingType,
+            calcType: trainingType === 'assisted' ? 'machine' : calcType,
+            unit: weightBased ? unit : trainingType === 'bodyweight' ? '次' : '秒',
+            values: weightBased ? values : {},
             date,
             today: todayNow,
             feeling: selectedFeeling,
-            reps: repsCheck.value,
+            reps: repsValue,
+            durationSec: durationValue,
             setCount,
           },
           (prefix) => `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`,
@@ -293,11 +369,12 @@ export function LogForm({
           exerciseId,
           logId,
           entryId,
-          calcType,
+          calcType: trainingType === 'assisted' ? 'machine' : calcType,
           unit,
-          values,
+          values: weightBased ? values : {},
           feeling: selectedFeeling,
-          reps: repsCheck.value,
+          reps: repsValue,
+          durationSec: durationValue,
         });
         if (!result.ok) {
           setErrors(result.errors);
@@ -309,6 +386,7 @@ export function LogForm({
           logId: result.log.id,
           outcome: 'updated',
           bodyPart: exercise?.bodyPart ?? bodyPart,
+          entryId: entryId ?? null,
         });
       } finally {
         savingRef.current = false;
@@ -325,16 +403,49 @@ export function LogForm({
     savingRef.current = true;
     setSaving(true);
     try {
+      // 仅修正日期：与替换整日内容分开，保留当天全部组次/体感，移到新日期后整体重算
+      const baseType = baseValues.trainingType ?? getLogTrainingType(editingLog);
+      const baseCalc = baseType === 'assisted' ? 'machine' : baseValues.calcType ?? 'machine';
+      const baseUnit = baseValues.unit ?? 'kg';
+      const trim = (value: string | undefined) => (value ?? '').trim();
+      const contentSame =
+        trainingType === baseType &&
+        (!usesWeight(baseType) ||
+          (calcType === baseCalc &&
+            unit === baseUnit &&
+            trim(weight) === trim(baseValues.weight) &&
+            trim(baseWeight) === trim(baseValues.baseWeight) &&
+            trim(sideWeight) === trim(baseValues.sideWeight))) &&
+        (timed ? trim(durationText) === trim(baseValues.durationSec) : trim(repsText) === trim(baseValues.reps)) &&
+        (selectedFeeling === baseValues.feeling || baseValues.feeling === undefined);
+      if (contentSame && date !== editingLog.date) {
+        const moved = rescheduleLog(data, exerciseId, logId, date, todayNow);
+        if (!moved.ok) {
+          setErrors([moved.error]);
+          return;
+        }
+        persistSuccess(moved.data, {
+          mode,
+          exerciseId,
+          logId: moved.log.id,
+          outcome: 'updated',
+          bodyPart: exercise?.bodyPart ?? bodyPart,
+          rescheduled: true,
+        });
+        return;
+      }
       const result: SaveLogResult = saveLog(data, {
         exerciseId,
         logId,
         date,
-        calcType,
+        trainingType,
+        calcType: trainingType === 'assisted' ? 'machine' : calcType,
         unit,
-        values,
+        values: weightBased ? values : {},
         today: todayNow,
         feeling: selectedFeeling,
-        reps: repsCheck.value,
+        reps: repsValue,
+        durationSec: durationValue,
         setCount: 1,
       });
 
@@ -626,9 +737,50 @@ export function LogForm({
         </>
       ) : null}
 
-      <WeightFields input={weightInput} invalid={errors.length > 0 && !preview.ok} />
+      {mode === 'create-exercise' ? (
+        <div>
+          <span className="text-secondary mb-1.5 block text-[12px] font-medium">训练类型</span>
+          <div className="grid grid-cols-4 gap-1.5" role="group" aria-label="训练类型">
+            {TRAINING_TYPES.map((type) => (
+              <button
+                key={type}
+                type="button"
+                data-testid={`form-training-type-${type}`}
+                aria-pressed={trainingType === type}
+                onClick={() => changeTrainingType(type)}
+                className={`h-10 rounded-lg text-[12px] font-medium ${
+                  trainingType === type ? 'bg-accent text-accent' : 'bg-subtle text-secondary'
+                }`}
+              >
+                {TRAINING_TYPE_LABELS[type]}
+              </button>
+            ))}
+          </div>
+          <p className="text-muted mt-1 text-[11px] leading-relaxed">
+            {trainingType === 'weighted'
+              ? '固定器械、杠铃或哑铃总重，次数选填。新手默认普通负重，可随时切换。'
+              : trainingType === 'bodyweight'
+                ? '只记次数，不出现虚构的 0 kg；可只记组和体感。'
+                : trainingType === 'assisted'
+                  ? '同一台器械的辅助量与次数，始终写明「辅助」，不与自重相减推算实际负荷。'
+                  : '每组时长，精确到秒；可填写秒数或「分:秒」，时长可留空。'}
+          </p>
+        </div>
+      ) : (
+        <p className="text-secondary text-[12px]" data-testid="form-training-type-readonly">
+          训练类型：{TRAINING_TYPE_LABELS[trainingType]}（历史记录保留原含义）
+        </p>
+      )}
 
-      {/* 可选：组数 / 单组次数（体感直接并入底部三个保存按钮） */}
+      {weightBased ? (
+        <WeightFields
+          input={weightInput}
+          invalid={errors.length > 0 && !preview.ok}
+          trainingType={trainingType === 'assisted' ? 'assisted' : 'weighted'}
+        />
+      ) : null}
+
+      {/* 可选：组数 / 单组次数或时长（体感直接并入底部三个保存按钮） */}
       <div className="grid grid-cols-2 gap-2.5">
         {mode === 'create-exercise' ? (
           <div>
@@ -652,22 +804,40 @@ export function LogForm({
           </div>
         ) : null}
 
-        <div className={mode === 'create-exercise' ? '' : 'col-span-2'}>
-          <label htmlFor="log-reps" className="text-secondary mb-1.5 block text-[12px] font-medium">
-            单组次数（选填）
-          </label>
-          <input
-            id="log-reps"
-            type="number"
-            inputMode="numeric"
-            min={1}
-            step={1}
-            value={repsText}
-            onChange={(event) => setRepsText(event.target.value)}
-            placeholder="如 10"
-            className="input-base h-9 min-h-[36px]"
-          />
-        </div>
+        {timed ? (
+          <div className={mode === 'create-exercise' ? '' : 'col-span-2'}>
+            <label htmlFor="log-duration" className="text-secondary mb-1.5 block text-[12px] font-medium">
+              每组时长（秒或分:秒，选填）
+            </label>
+            <input
+              id="log-duration"
+              data-testid="log-duration"
+              type="text"
+              inputMode="text"
+              value={durationText}
+              onChange={(event) => setDurationText(event.target.value)}
+              placeholder="如 60 或 1:05，可留空"
+              className="input-base h-9 min-h-[36px]"
+            />
+          </div>
+        ) : (
+          <div className={mode === 'create-exercise' ? '' : 'col-span-2'}>
+            <label htmlFor="log-reps" className="text-secondary mb-1.5 block text-[12px] font-medium">
+              {trainingType === 'bodyweight' ? '每组次数（选填）' : '单组次数（选填）'}
+            </label>
+            <input
+              id="log-reps"
+              type="number"
+              inputMode="numeric"
+              min={1}
+              step={1}
+              value={repsText}
+              onChange={(event) => setRepsText(event.target.value)}
+              placeholder="如 10"
+              className="input-base h-9 min-h-[36px]"
+            />
+          </div>
+        )}
       </div>
 
       {mode !== 'edit-entry' ? (
@@ -691,7 +861,7 @@ export function LogForm({
         </div>
       ) : null}
 
-      <WeightPreview preview={preview} />
+      {weightBased ? <WeightPreview preview={preview} /> : null}
 
       {/* 副本模拟结果：维持 / 补录后的阶段变化 / 覆盖提示 */}
       {simulation && !simulationDismissed ? (
@@ -847,41 +1017,68 @@ export function LogForm({
   );
 }
 
-/** 编辑动作：只改名称与部位（重量走日志） */
+/** 编辑动作：名称、部位与训练类型（重量走日志） */
 export function EditActionForm({
   data,
   exercise,
+  today,
   onCommit,
   onDone,
 }: {
   data: AppData;
   exercise: Exercise;
+  today: string;
   onCommit: (nextData: AppData) => boolean;
   onDone: () => void;
 }) {
   const [name, setName] = useState(exercise.name);
   const [bodyPart, setBodyPart] = useState(exercise.bodyPart);
+  const [trainingType, setTrainingType] = useState<TrainingType>(getTrainingType(exercise));
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [pendingSwitch, setPendingSwitch] = useState(false);
   const savingRef = useRef(false);
+  const currentGoal = currentGoalOf(exercise);
+  const needsGoalConfirm =
+    trainingType !== getTrainingType(exercise) &&
+    currentGoal !== null &&
+    goalIncompatibleWithType(currentGoal, trainingType);
 
-  function submit() {
+  function commit(forceEndGoal: boolean) {
     if (savingRef.current) return;
     setError('');
-    const result = renameExercise(data, exercise.id, name, bodyPart);
+    const result = renameExercise(data, exercise.id, name, bodyPart, trainingType);
     if (!result.ok) {
       setError(result.error);
       return;
     }
+    let nextData = result.data;
+    if (forceEndGoal) {
+      const target = nextData.exercises.find((ex) => ex.id === exercise.id);
+      if (target) {
+        const ended = endGoal(target, currentGoal?.id ?? '', today);
+        if (ended) {
+          nextData = { ...nextData, exercises: nextData.exercises.map((ex) => (ex.id === exercise.id ? ended : ex)) };
+        }
+      }
+    }
     savingRef.current = true;
     setSaving(true);
     try {
-      if (onCommit(result.data)) onDone();
+      if (onCommit(nextData)) onDone();
       else setError('保存失败：无法写入本地存储，或本地原始数据校验异常触发了写入保护；原值未被覆盖');
     } finally {
       savingRef.current = false;
       setSaving(false);
     }
+  }
+
+  function submit() {
+    if (needsGoalConfirm) {
+      setPendingSwitch(true);
+      return;
+    }
+    commit(false);
   }
 
   return (
@@ -922,7 +1119,36 @@ export function EditActionForm({
             </option>
           ))}
         </select>
-        <p className="text-muted mt-1 text-[11px]">编辑动作只修改名称与部位；重量与计重类型请在训练记录中调整。</p>
+      </div>
+      <div>
+        <span className="text-secondary mb-1.5 block text-[12px] font-medium">训练类型</span>
+        <div className="grid grid-cols-4 gap-1.5" role="group" aria-label="训练类型">
+          {TRAINING_TYPES.map((type) => (
+            <button
+              key={type}
+              type="button"
+              data-testid={`edit-action-type-${type}`}
+              aria-pressed={trainingType === type}
+              onClick={() => {
+                setTrainingType(type);
+                setError('');
+              }}
+              className={`h-10 rounded-lg text-[12px] font-medium ${
+                trainingType === type ? 'bg-accent text-accent' : 'bg-subtle text-secondary'
+              }`}
+            >
+              {TRAINING_TYPE_LABELS[type]}
+            </button>
+          ))}
+        </div>
+        <p className="text-muted mt-1 text-[11px] leading-relaxed">
+          新类型从确认后开始使用，历史记录保留原含义。改变动作实质或更换不可比器械时建议另建动作；自重与负重引体分开看，辅助量不能与自重相减推算实际负荷。
+        </p>
+        {needsGoalConfirm ? (
+          <p className="text-amber mt-1 text-[11px] leading-relaxed" data-testid="goal-conflict-note">
+            切换训练类型前需要确认结束当前目标「{describeGoalRule(currentGoal)}」。
+          </p>
+        ) : null}
       </div>
       {error ? (
         <p role="alert" className="text-danger text-[12px]">
@@ -936,6 +1162,25 @@ export function EditActionForm({
       >
         {saving ? '保存中…' : '保存动作'}
       </button>
+      <ConfirmDialog
+        open={pendingSwitch}
+        title="切换训练类型并结束原目标？"
+        description={
+          currentGoal ? (
+            <div className="text-[12px] leading-relaxed">
+              将把训练类型改为「{TRAINING_TYPE_LABELS[trainingType]}」，并结束不兼容的当前目标「{describeGoalRule(currentGoal)}」。历史训练日和原目标仍可查看，新类型的记录从现在开始。
+            </div>
+          ) : null
+        }
+        confirmLabel="确认切换"
+        cancelLabel="取消"
+        busy={saving}
+        onCancel={() => setPendingSwitch(false)}
+        onConfirm={() => {
+          setPendingSwitch(false);
+          commit(true);
+        }}
+      />
     </form>
   );
 }

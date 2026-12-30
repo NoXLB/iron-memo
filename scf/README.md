@@ -92,13 +92,14 @@ python -c "import zipfile, os; root='scf'; z=zipfile.ZipFile('scf-bundle.zip','w
 
 每个账号按北京时间每天可自动备份 5 份（含 protect）、手动备份 2 份，两类独立计数，完整恢复 5 次。快照按上传顺序编号。旧版本通过回执识别类型，缺失时计入自动额度。先部署新版 SCF，再更新前端。
 
-### 备份格式版本（v1 / v2）与发布顺序
+### 备份格式版本（v1 / v2 / v3）与发布顺序
 
-- 纯训练数据（无身体记录、关注点为默认「综合观察」）继续读写 `version: 1`，字段形状与旧版完全一致。
+- 纯训练数据（无身体记录、关注点为默认「综合观察」，且不含训练类型/个人目标/组间计时）继续读写 `version: 1`，字段形状与旧版完全一致。
 - 含非空 `bodyRecords` 或非默认 `settings.bodyGoal` 的数据使用 `version: 2`。`version: 1` 若夹带非空 `bodyRecords` 或非默认 `bodyGoal`，服务端与新客户端都会直接拒绝。
-- 服务端同时接受 `version: 1` 与 `version: 2`，校验身体记录日期唯一、数值范围与小数位，并在回执中记录 `bodyRecordCount`、`formatVersion`。
-- 旧客户端只接受 `version: 1`：遇到 v2 本地文件会进入写入保护而不覆盖，导入 v2 JSON 或恢复 v2 云端备份时会在预览阶段拒绝，不会静默丢字段。
-- **发布顺序**：先升级并验证 SCF（支持读 v1 与 v2），再发布新前端。新前端在未产生身体记录/非默认关注点前不会主动产生 v2 文件。仓库根目录的 `scf-bundle.zip` 已同步包含双版本校验代码，需与前端配套上传部署后再开启含身体历史的云端同步。
+- 含非默认 `trainingType`、动作 `goals` 或 `settings.restTimerEnabled: true` 的数据使用 `version: 3`（可同时包含身体记录）。`version: 1` / `version: 2` 若夹带这些字段会被拒绝并提示改用 `version: 3`；裸 `version: 3`（没有任何 v3 字段）也会被拒绝。
+- 服务端同时接受 `version: 1`、`version: 2` 与 `version: 3`：校验身体记录日期唯一、数值范围与小数位；v3 校验训练类型枚举、目标基本结构（ID、训练类型、状态、组数、最低/进阶要求、日期）与组记录类型；回执记录 `bodyRecordCount`、`formatVersion`（含 v3）。
+- 旧客户端只接受 `version: 1`：遇到 v2/v3 本地文件会进入写入保护而不覆盖，导入或恢复 v2/v3 云端备份时会在预览阶段拒绝，不会静默丢字段。
+- **发布顺序**：先升级并验证 SCF（支持读 v1、v2 与 v3），再发布新前端。新前端在未产生身体记录/非默认关注点/训练类型/目标/组间计时前不会主动产生 v2/v3 文件。仓库根目录的 `scf-bundle.zip` 已同步包含三版本校验代码，需与前端配套上传部署后再开启含 v3 数据的云端备份同步。
 
 （`dev-server.js`、`probe.html`、`test/` 和 `README.md` 不必打进线上包。）
 

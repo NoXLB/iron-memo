@@ -2,6 +2,14 @@ import { ArrowUp } from 'lucide-react';
 import type { DerivedExercise, Exercise } from '../types';
 import { EFFORT_LABELS, formatFrequencySummary, formatRelativeTrainingTime } from '../utils/workout';
 import { formatWeightMilli, formulaCompact } from '../utils/weight';
+import {
+  TRAINING_TYPE_LABELS,
+  formatAchievement,
+  formatDurationClock,
+  getTrainingType,
+  usesWeight,
+} from '../utils/trainingTypes';
+import { goalShortLabel, goalValueText } from '../utils/goals';
 
 interface ExerciseCardProps {
   exercise: Exercise;
@@ -11,10 +19,10 @@ interface ExerciseCardProps {
 
 /**
  * 部位列表高密度动作卡片（严格两行，64–68px）：
- * - 第一行：动作名 + 今日已练绿点 | 当日/当前主力总重 + 单位
- * - 第二行：公式/器械类型（+ 今日组数） | 状态/体感与距上次训练时间
+ * - 第一行：动作名 + 今日已练绿点 | 当前训练类型的主数值 + 单位
+ * - 第二行：公式/类型（+ 今日组数） | 目标进度 / 统一提醒 / 状态与距上次训练时间
  * - 加重提示生效时同时出现：3px 琥珀竖条、琥珀高亮、ArrowUp 与提示文字；
- *   长休回归时展示「回归适应中」；连续吃力展示红色「连续吃力」。
+ *   有进行中的目标时用目标进度替代通用「需要增加重量」提示。
  */
 export function ExerciseCard({ exercise, derived, onOpen }: ExerciseCardProps) {
   const {
@@ -27,15 +35,77 @@ export function ExerciseCard({ exercise, derived, onOpen }: ExerciseCardProps) {
     lastDaySummary,
     isReturning,
     statusKind,
-    hintReason,
+    activeGoal,
+    goalProgress,
+    typeState,
+    reminderKind,
+    reminderText,
   } = derived;
 
-  const hintText = hintReason === 'consecutive-easy' ? '可尝试加重' : '需要增加重量';
+  const type = getTrainingType(exercise);
+  const weightBased = usesWeight(type);
+  const timed = type === 'timed';
+  const goalLabel = activeGoal && goalProgress ? goalShortLabel(goalProgress) : null;
+  const goalDone = Boolean(goalProgress?.done);
+  const hintText =
+    reminderText ??
+    (derived.hintReason === 'consecutive-easy'
+      ? type === 'assisted'
+        ? '连续轻松，可尝试减少辅助'
+        : type === 'bodyweight'
+          ? '连续轻松，可尝试多做几次'
+          : type === 'timed'
+            ? '连续轻松，可尝试延长时长'
+            : '连续轻松，可尝试加重'
+      : `同重已练 ${currentStage?.count ?? 0} 天，查看表现`);
   const lastFeeling = lastDaySummary?.representative.feeling ?? null;
   const todaySetsLabel =
     todaySummary && !todaySummary.isLegacy && todaySummary.totalSets !== null
       ? ` · 今日${todaySummary.totalSets}组`
-      : '';
+      : typeState.lastSetCount !== null && trainedToday
+        ? ` · 今日${typeState.lastSetCount}组`
+        : '';
+
+  const rightValue = (() => {
+    if (weightBased) {
+      if (!currentStage) return null;
+      return (
+        <div className="flex shrink-0 items-baseline gap-1 whitespace-nowrap">
+          {type === 'assisted' ? <span className="text-secondary text-[10px] font-normal">辅助</span> : null}
+          <span className="text-primary text-[17px] font-semibold leading-snug tabular-nums">
+            {formatWeightMilli(currentStage.totalMilli)}
+          </span>
+          <span className="text-secondary text-xs font-normal tabular-nums">{currentStage.unit}</span>
+        </div>
+      );
+    }
+    if (!lastLog) return null;
+    if (typeState.lastBest !== null) {
+      return (
+        <div className="flex shrink-0 items-baseline gap-1 whitespace-nowrap">
+          <span className="text-primary text-[17px] font-semibold leading-snug tabular-nums">
+            {timed ? formatDurationClock(typeState.lastBest) : typeState.lastBest}
+          </span>
+          <span className="text-secondary text-xs font-normal tabular-nums">{timed ? '分:秒' : '次'}</span>
+        </div>
+      );
+    }
+    return (
+      <div className="flex shrink-0 items-baseline gap-1 whitespace-nowrap">
+        <span className="text-primary text-[15px] font-semibold leading-snug">{TRAINING_TYPE_LABELS[type]}</span>
+      </div>
+    );
+  })();
+
+  const leftMeta = (() => {
+    if (!lastLog) return exercise.defaultCalcType === 'machine' ? '固定器械' : '';
+    if (type === 'assisted') return `辅助 · ${formulaCompact(lastLog)}${todaySetsLabel}`;
+    if (type === 'weighted') return `${formulaCompact(lastLog)}${todaySetsLabel}`;
+    if (type === 'bodyweight') {
+      return `自重${typeState.lastFirst3 !== null ? ` · 前三组最少 ${typeState.lastFirst3} 次` : ''}${todaySetsLabel}`;
+    }
+    return `计时${typeState.lastFirst3 !== null ? ` · 前三组最短 ${formatAchievement(typeState.lastFirst3, type)}` : ''}${todaySetsLabel}`;
+  })();
 
   return (
     <div
@@ -46,6 +116,8 @@ export function ExerciseCard({ exercise, derived, onOpen }: ExerciseCardProps) {
       data-hint={showHint ? 'true' : 'false'}
       data-today={trainedToday ? 'true' : 'false'}
       data-status={statusKind}
+      data-training-type={type}
+      data-goal={goalLabel ? (goalDone ? 'done' : 'progress') : 'none'}
       data-weight={currentStage ? formatWeightMilli(currentStage.totalMilli) : ''}
       onClick={() => onOpen(exercise.id)}
     >
@@ -58,7 +130,7 @@ export function ExerciseCard({ exercise, derived, onOpen }: ExerciseCardProps) {
       ) : null}
       <button
         type="button"
-        aria-label={`${exercise.name}${showHint ? `，${hintText}` : isReturning ? '，回归适应中' : ''}`}
+        aria-label={`${exercise.name}${goalLabel ? `，${goalLabel}` : showHint ? `，${hintText}` : isReturning ? '，回归适应中' : ''}`}
         className="block w-full min-w-0 text-left"
       >
         {/* 第一行 */}
@@ -76,28 +148,37 @@ export function ExerciseCard({ exercise, derived, onOpen }: ExerciseCardProps) {
               />
             ) : null}
           </div>
-          {currentStage ? (
-            <div className="flex shrink-0 items-baseline gap-1 whitespace-nowrap">
-              <span className="text-primary text-[17px] font-semibold leading-snug tabular-nums">
-                {formatWeightMilli(currentStage.totalMilli)}
-              </span>
-              <span className="text-secondary text-xs font-normal tabular-nums">
-                {currentStage.unit}
-              </span>
-            </div>
-          ) : (
-            <span className="text-muted shrink-0 text-[13px]">未记录</span>
-          )}
+          {rightValue ?? <span className="text-muted shrink-0 text-[13px]">未记录</span>}
         </div>
 
         {/* 第二行 */}
         <div className="mt-1 flex min-w-0 items-center justify-between gap-2 text-xs leading-tight">
-          <span className="text-secondary min-w-0 flex-1 truncate tabular-nums">
-            {lastLog ? `${formulaCompact(lastLog)}${todaySetsLabel}` : exercise.defaultCalcType === 'machine' ? '固定器械' : ''}
-          </span>
-          {currentStage && lastLog ? (
+          <span className="text-secondary min-w-0 flex-1 truncate tabular-nums">{leftMeta}</span>
+          {lastLog ? (
             <span className="flex min-w-0 shrink-0 items-center gap-1 whitespace-nowrap">
-              {showHint ? (
+              {isReturning || reminderKind === 'returning' ? (
+                <span data-testid="summary" className="text-secondary font-normal tabular-nums">
+                  <span className="text-primary font-medium">回归适应中</span>
+                  {' · '}
+                  {formatRelativeTrainingTime(daysSinceLast)}
+                </span>
+              ) : statusKind === 'overload' || reminderKind === 'overload' ? (
+                <span data-testid="summary" className="text-secondary font-normal tabular-nums">
+                  <span className="text-danger font-medium">
+                    {reminderText ?? (lastFeeling === 'hard' ? '今日偏吃力' : '连续吃力')}
+                  </span>
+                  {' · '}
+                  {formatRelativeTrainingTime(daysSinceLast)}
+                </span>
+              ) : activeGoal && goalProgress ? (
+                <span data-testid="goal-summary" className="text-secondary font-normal tabular-nums">
+                  <span className={goalDone ? 'text-green font-medium' : 'text-primary font-medium'}>
+                    {goalLabel}
+                  </span>
+                  {' · '}
+                  {formatRelativeTrainingTime(daysSinceLast)}
+                </span>
+              ) : showHint ? (
                 <>
                   <span
                     className="text-amber flex shrink-0 items-center"
@@ -111,11 +192,13 @@ export function ExerciseCard({ exercise, derived, onOpen }: ExerciseCardProps) {
                   </span>
                   <span data-testid="summary" className="text-secondary font-normal tabular-nums">
                     <span className="text-amber font-medium">
-                      {hintReason === 'consecutive-easy'
+                      {derived.hintReason === 'consecutive-easy'
                         ? '连续轻松'
-                        : currentStage.count === 1
-                          ? '1 次'
-                          : `维持 ${currentStage.count} 次`}
+                        : currentStage
+                          ? currentStage.count === 1
+                            ? '1 次'
+                            : `维持 ${currentStage.count} 次`
+                          : `${typeState.dayCount} 天`}
                     </span>
                     <span className="text-secondary font-normal">
                       {' · '}
@@ -129,41 +212,37 @@ export function ExerciseCard({ exercise, derived, onOpen }: ExerciseCardProps) {
                     {hintText}
                   </span>
                 </>
-              ) : isReturning ? (
-                <span data-testid="summary" className="text-secondary font-normal tabular-nums">
-                  <span className="text-primary font-medium">回归适应中</span>
-                  {' · '}
-                  {formatRelativeTrainingTime(daysSinceLast)}
-                </span>
-              ) : statusKind === 'overload' ? (
-                <span data-testid="summary" className="text-secondary font-normal tabular-nums">
-                  <span className="text-danger font-medium">
-                    {todaySummary?.representative.feeling === 'hard' ? '今日偏吃力' : '连续吃力'}
-                  </span>
-                  {' · '}
-                  {formatRelativeTrainingTime(daysSinceLast)}
-                </span>
               ) : (
                 <span data-testid="summary" className="text-secondary font-normal tabular-nums">
-                  {lastFeeling ? (
+                  {weightBased ? (
                     <>
-                      <span
-                        className={
-                          lastFeeling === 'easy'
-                            ? 'text-green font-medium'
-                            : lastFeeling === 'hard'
-                              ? 'text-danger font-medium'
-                              : 'text-primary font-medium'
-                        }
-                      >
-                        {EFFORT_LABELS[lastFeeling]}
-                      </span>
+                      {lastFeeling ? (
+                        <>
+                          <span
+                            className={
+                              lastFeeling === 'easy'
+                                ? 'text-green font-medium'
+                                : lastFeeling === 'hard'
+                                  ? 'text-danger font-medium'
+                                  : 'text-primary font-medium'
+                            }
+                          >
+                            {EFFORT_LABELS[lastFeeling]}
+                          </span>
+                          {' · '}
+                        </>
+                      ) : null}
+                      <span>{currentStage ? (currentStage.count === 1 ? '1 次' : `维持 ${currentStage.count} 次`) : typeState.dayCount}</span>
                       {' · '}
+                      {formatRelativeTrainingTime(daysSinceLast)}
                     </>
-                  ) : null}
-                  <span>{currentStage.count === 1 ? '1 次' : `维持 ${currentStage.count} 次`}</span>
-                  {' · '}
-                  {formatRelativeTrainingTime(daysSinceLast)}
+                  ) : (
+                    <>
+                      <span>{typeState.dayCount} 天</span>
+                      {' · '}
+                      {formatRelativeTrainingTime(daysSinceLast)}
+                    </>
+                  )}
                 </span>
               )}
             </span>
@@ -175,4 +254,4 @@ export function ExerciseCard({ exercise, derived, onOpen }: ExerciseCardProps) {
   );
 }
 
-export { formatFrequencySummary };
+export { formatFrequencySummary, goalValueText };

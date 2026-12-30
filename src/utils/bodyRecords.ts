@@ -140,10 +140,29 @@ export function hasNonDefaultBodyGoal(goal: BodyGoal | undefined): boolean {
   return goal !== undefined && goal !== 'balanced';
 }
 
+export function hasV3Payload(data: {
+  settings: Pick<Settings, 'restTimerEnabled'>;
+  exercises: readonly AppData['exercises'][number][];
+}): boolean {
+  if (data.settings.restTimerEnabled === true) return true;
+  return data.exercises.some(
+    (ex) =>
+      (ex.trainingType !== undefined && ex.trainingType !== 'weighted') ||
+      (ex.goals !== undefined && ex.goals.length > 0) ||
+      ex.logs.some(
+        (log) =>
+          (log.trainingType !== undefined && log.trainingType !== 'weighted') ||
+          (log.entries ?? []).some((entry) => entry.trainingType !== undefined && entry.trainingType !== 'weighted'),
+      ),
+  );
+}
+
 export function requiredDataVersion(data: {
   bodyRecords?: readonly BodyRecord[];
-  settings: Pick<Settings, 'bodyGoal'>;
+  settings: Pick<Settings, 'bodyGoal' | 'restTimerEnabled'>;
+  exercises?: readonly AppData['exercises'][number][];
 }): DataVersion {
+  if (data.exercises && hasV3Payload({ settings: data.settings, exercises: data.exercises })) return 3;
   return getBodyRecords(data).length > 0 || hasNonDefaultBodyGoal(data.settings.bodyGoal) ? 2 : 1;
 }
 
@@ -161,9 +180,14 @@ export function canonicalizeAppData(data: AppData): AppData {
     inactivityThresholdDays: data.settings.inactivityThresholdDays,
     ...(data.settings.profile ? { profile: data.settings.profile } : {}),
     ...(hasNonDefaultBodyGoal(goal) ? { bodyGoal: goal } : {}),
+    ...(data.settings.restTimerEnabled === true ? { restTimerEnabled: true } : {}),
   };
-  const version: DataVersion =
-    records.length > 0 || hasNonDefaultBodyGoal(goal) ? 2 : 1;
+  const hasV3 = hasV3Payload({ settings, exercises: data.exercises });
+  const version: DataVersion = hasV3
+    ? 3
+    : records.length > 0 || hasNonDefaultBodyGoal(goal)
+      ? 2
+      : 1;
   return {
     version,
     settings,

@@ -47,26 +47,50 @@ export function useWeightInput(initial: WeightInitial) {
   };
 }
 
-export function WeightFields({ input, invalid }: {
+export function WeightFields({ input, invalid, trainingType = 'weighted' }: {
   input: ReturnType<typeof useWeightInput>;
   invalid: boolean;
+  trainingType?: 'weighted' | 'assisted';
 }) {
   const { calcType, changeCalcType, unitPreset, changeUnit, customUnit, setCustomUnit,
     setWeight, setBaseWeight, setSideWeight } = input;
   const { weight, baseWeight, sideWeight } = input.values;
+  const assisted = trainingType === 'assisted';
+  const presetUnits = assisted ? ['kg', 'lb'] : UNIT_PRESETS[calcType];
   return (
     <>
-      <div>
-        <span className="text-secondary mb-1.5 block text-[12px] font-medium">计重类型</span>
-        <SegmentedControl<CalcType>
-          value={calcType}
-          ariaLabel="计重类型"
-          options={CALC_TYPES.map((value) => ({ value, label: CALC_TYPE_LABELS[value] }))}
-          onChange={changeCalcType}
-        />
-      </div>
+      {!assisted ? (
+        <div>
+          <span className="text-secondary mb-1.5 block text-[12px] font-medium">计重类型</span>
+          <SegmentedControl<CalcType>
+            value={calcType}
+            ariaLabel="计重类型"
+            options={CALC_TYPES.map((value) => ({ value, label: CALC_TYPE_LABELS[value] }))}
+            onChange={changeCalcType}
+          />
+        </div>
+      ) : null}
 
-      {calcType === 'machine' ? (
+      {assisted ? (
+        <div>
+          <label htmlFor="log-weight" className="text-secondary mb-1.5 block text-[12px] font-medium">
+            辅助量
+          </label>
+          <input
+            id="log-weight"
+            type="number"
+            inputMode="decimal"
+            step="any"
+            min="0"
+            value={weight}
+            onChange={(event) => setWeight(event.target.value)}
+            placeholder="同一台器械上的辅助重量"
+            className="input-base h-11"
+            aria-invalid={invalid ? 'true' : undefined}
+          />
+          <p className="text-muted mt-1 text-[11px]">辅助动作只支持固定器械，始终写明「辅助」；不与自重相减推算实际负荷。</p>
+        </div>
+      ) : calcType === 'machine' ? (
         <div>
           <label htmlFor="log-weight" className="text-secondary mb-1.5 block text-[12px] font-medium">
             重量
@@ -145,7 +169,7 @@ export function WeightFields({ input, invalid }: {
       <div>
         <span className="text-secondary mb-1.5 block text-[12px] font-medium">单位</span>
         <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="单位">
-          {UNIT_PRESETS[calcType].map((preset) => (
+          {presetUnits.map((preset) => (
             <button
               key={preset}
               type="button"
@@ -159,7 +183,7 @@ export function WeightFields({ input, invalid }: {
               {preset}
             </button>
           ))}
-          {calcType === 'machine' ? (
+          {calcType === 'machine' && !assisted ? (
             <button
               type="button"
               role="radio"
@@ -173,7 +197,7 @@ export function WeightFields({ input, invalid }: {
             </button>
           ) : null}
         </div>
-        {calcType === 'machine' && unitPreset === '__custom__' ? (
+        {calcType === 'machine' && !assisted && unitPreset === '__custom__' ? (
           <input
             id="log-custom-unit"
             type="text"
@@ -185,7 +209,7 @@ export function WeightFields({ input, invalid }: {
             className="input-base mt-2"
           />
         ) : null}
-        {calcType !== 'machine' ? (
+        {!assisted && calcType !== 'machine' ? (
           <p className="text-muted mt-1 text-[11px]">杠铃与哑铃仅支持 kg 或 lb；单位变化会开启新阶段。</p>
         ) : null}
       </div>
@@ -193,14 +217,14 @@ export function WeightFields({ input, invalid }: {
   );
 }
 
-export function WeightPreview({ preview }: { preview: BuildLogFieldsResult }) {
+export function WeightPreview({ preview, label = '总重预览' }: { preview: BuildLogFieldsResult; label?: string }) {
   return (
     <div
       className="bg-subtle flex items-center justify-between rounded-xl px-3.5 py-2.5"
       data-testid="total-preview"
       aria-live="polite"
     >
-      <span className="text-secondary text-[12px]">总重预览</span>
+      <span className="text-secondary text-[12px]">{label}</span>
       {preview.ok ? (
         <span className="text-primary text-[17px] font-bold tabular-nums" data-testid="preview-total">
           {formatWeightMilli(preview.totalMilli)}{' '}

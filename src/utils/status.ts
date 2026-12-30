@@ -37,7 +37,7 @@ export interface TodayTrainedItem {
 export interface ExerciseAlertItem {
   exercise: Exercise;
   derived: DerivedExercise;
-  kind: 'increase' | 'overload' | 'returning';
+  kind: 'increase' | 'overload' | 'returning' | 'goal';
   title: string;
   reasonText: string;
 }
@@ -171,7 +171,7 @@ export function deriveTrainingOverview(
       todayTrained.push({
         exercise,
         derived,
-        setsCount: derived.todaySummary?.totalSets ?? null,
+        setsCount: derived.todaySummary?.totalSets ?? derived.todaySetsCount ?? null,
         repFeeling: derived.todaySummary?.representative.feeling ?? null,
       });
     }
@@ -248,45 +248,73 @@ export function deriveTrainingOverview(
     return bScore - aScore;
   });
 
-  // 动作状态提示清单（可尝试加重 / 注意负荷 / 回归适应）
+  // 动作状态提示清单：与首页卡片、详情使用同一理由（目标进度 / 查看表现 / 回归 / 吃力）
   const alerts: ExerciseAlertItem[] = [];
   for (const exercise of data.exercises) {
     const derived = derivedMap[exercise.id];
-    if (!derived || !derived.hasLogs || !derived.currentStage) continue;
-    if (derived.statusKind === 'increase') {
-      alerts.push({
-        exercise,
-        derived,
-        kind: 'increase',
-        title: '可尝试加重',
-        reasonText:
-          derived.hintReason === 'consecutive-easy'
-            ? '近 2 次轻松'
-            : `维持 ${derived.currentStage.count} 次`,
-      });
-    } else if (derived.statusKind === 'overload') {
-      alerts.push({
-        exercise,
-        derived,
-        kind: 'overload',
-        title: '注意负荷',
-        reasonText: derived.todaySummary?.representative.feeling === 'hard' ? '今日偏吃力' : '近期连续吃力',
-      });
-    } else if (derived.statusKind === 'returning') {
-      alerts.push({
-        exercise,
-        derived,
-        kind: 'returning',
-        title: '回归适应',
-        reasonText: `中断 ${derived.returnGapDays ?? 0} 天回归`,
-      });
+    if (!derived || !derived.hasLogs) continue;
+    switch (derived.reminderKind) {
+      case 'goal':
+        alerts.push({
+          exercise,
+          derived,
+          kind: 'goal',
+          title: '训练目标进行中',
+          reasonText: derived.goalProgress ? `目标 ${derived.goalProgress.achievedCount}/${derived.goalProgress.goalCount}` : '目标进行中',
+        });
+        break;
+      case 'goal-done':
+        alerts.push({ exercise, derived, kind: 'goal', title: '目标达成', reasonText: '已完成目标' });
+        break;
+      case 'goal-upper':
+        alerts.push({ exercise, derived, kind: 'goal', title: '目标已达上限', reasonText: '可保留或设置新阶段' });
+        break;
+      case 'increase':
+        alerts.push({
+          exercise,
+          derived,
+          kind: 'increase',
+          title: '查看表现',
+          reasonText: derived.reminderText ?? '同重已练多天，查看表现',
+        });
+        break;
+      case 'easy':
+        alerts.push({
+          exercise,
+          derived,
+          kind: 'increase',
+          title: '可尝试调整',
+          reasonText: derived.reminderText ?? '连续轻松',
+        });
+        break;
+      case 'overload':
+        alerts.push({
+          exercise,
+          derived,
+          kind: 'overload',
+          title: '注意负荷',
+          reasonText: derived.reminderText ?? '近期连续吃力',
+        });
+        break;
+      case 'returning':
+        alerts.push({
+          exercise,
+          derived,
+          kind: 'returning',
+          title: '回归适应',
+          reasonText: `中断 ${derived.returnGapDays ?? 0} 天回归`,
+        });
+        break;
+      default:
+        break;
     }
   }
 
   const alertPriority: Record<ExerciseAlertItem['kind'], number> = {
-    increase: 0,
-    overload: 1,
-    returning: 2,
+    goal: 0,
+    increase: 1,
+    overload: 2,
+    returning: 3,
   };
   alerts.sort((a, b) => alertPriority[a.kind] - alertPriority[b.kind]);
 

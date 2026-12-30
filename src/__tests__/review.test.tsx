@@ -14,7 +14,7 @@ function set(totalWeight: number, reps?: number, extra: Partial<SetEntry> = {}):
 
 function day(date: string, ...sets: SetEntry[]) {
   const main = sets[0];
-  return makeLog(date, main.totalWeight, main.unit, main.calcType, {
+  return makeLog(date, main.totalWeight as number, main.unit as string, main.calcType as 'machine' | 'barbell' | 'dumbbell', {
     entries: sets.map((entry, index) => ({ ...entry, id: date + index })),
   });
 }

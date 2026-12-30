@@ -1,0 +1,486 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<link rel="icon" href="data:,">
+<title>看见进步 · Iron Memo 交互稿</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#18181b;--sub:#62626b;--bg:#f4f4f5;--paper:#fff;--hair:#dedee3;--soft:#e9e9ec;--action:#18181b;--on:#fff;--green:#146449;--mint:#def4e9;--warn:#8d4b0c;--danger:#b42328;color-scheme:light}
+.dark{--ink:#fafafa;--sub:#b4b4bd;--bg:#09090b;--paper:#19191c;--hair:#36363c;--soft:#28282e;--action:#a3e635;--on:#121909;--green:#b4ed6d;--mint:#23351e;--warn:#ffd496;--danger:#ff9595;color-scheme:dark}
+body{margin:0;background:#ededef;color:var(--ink);font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
+.dark body{background:#101012}
+button,select,input{font:inherit;color:inherit;border:0;min-width:0;touch-action:manipulation}
+button,select{cursor:pointer}
+button{display:inline-flex;align-items:center;justify-content:center;gap:5px;border-radius:11px;background:none;min-height:40px;font-weight:600;padding:0 11px}
+button:active{opacity:.68}
+button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid #3681e1;outline-offset:2px}
+svg{width:18px;height:18px;flex:none}
+h1,h2,h3,p{margin:0}
+small,.sub{font-size:12px;color:var(--sub);font-weight:400}
+[hidden]{display:none!important}
+.flex,.spread{display:flex;align-items:center;gap:9px}
+.spread{justify-content:space-between}
+.shell{display:grid;grid-template-columns:minmax(290px,380px) 414px;align-items:center;justify-content:center;column-gap:clamp(42px,7vw,104px);padding:28px 32px;min-height:100dvh}
+.studio{padding:10px 0}
+.brand{font-size:17px;font-weight:750;letter-spacing:-.3px}
+.brand svg{width:34px;height:26px}
+.brand small{margin-left:5px;border-left:1px solid #a6a6ac;padding-left:12px;letter-spacing:0}
+h1{margin:25px 0 7px;line-height:1.19;font-size:44px;letter-spacing:-2px}
+.lead{color:var(--sub);font-size:16px;margin-bottom:30px}
+#scenes{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin:12px 0 20px}
+#scenes button{border:1px solid var(--hair);border-radius:13px;background:var(--paper);display:block;padding:13px 14px;min-height:72px;text-align:left;font-size:15px}
+#scenes small{display:block;margin-top:4px}
+#scenes button[aria-pressed=true]{background:var(--action);color:var(--on);border-color:var(--action)}
+#scenes [aria-pressed=true] small{color:inherit;opacity:.86}
+#scenes button:hover:not([aria-pressed=true]){border-color:var(--sub)}
+.guide{border-left:3px solid var(--green);padding:0 0 0 15px;font-size:14px;line-height:1.8;min-height:78px}
+.guide b{color:var(--green)}
+.reset{font-size:13px;padding:0 2px;color:var(--sub)}
+.local{display:block;font-size:12px;color:var(--sub);margin-top:27px}
+.phone{background:var(--bg);border:1px solid var(--hair);border-radius:29px;overflow:hidden;box-shadow:0 18px 55px #18181b13,0 3px 5px #18181b08;isolation:isolate}
+.mobile{display:none}
+header{padding:10px 16px;min-height:58px;border-bottom:1px solid var(--hair)}
+header h2{font-size:19px;letter-spacing:-.6px}
+.pill,.round{background:var(--soft);border-radius:30px}
+.pill{padding:3px 10px;font-size:12px;color:var(--sub);font-weight:500}
+.round{width:36px;min-height:36px;padding:0}
+.theme{margin-left:auto}
+main{padding:12px 13px 0}
+.card{background:var(--paper);border:1px solid var(--hair);border-radius:16px;padding:14px 15px;margin-bottom:11px}
+.hero{padding-top:11px}
+h3{font-size:15px;font-weight:650;letter-spacing:-.3px}
+.value{display:flex;gap:6px;align-items:baseline;font-size:34px;line-height:1.25;font-weight:720;letter-spacing:-1px}
+.value span{font-size:15px;font-weight:500;letter-spacing:0}
+.meta{display:block;color:var(--sub);font-size:12px;margin:2px 0 5px}
+.edit{font-size:13px;align-self:flex-start;background:var(--bg);min-height:35px;padding:0 10px;margin-top:9px}
+.goal{border-top:1px solid var(--hair);padding-top:11px;margin-top:11px}
+.goal b{font-size:14px}
+.goal .sub{margin-top:5px}
+.success{color:var(--green)}
+.bar{display:flex;gap:5px;margin-top:9px}
+.bar i{height:7px;border-radius:7px;background:var(--soft);flex:1}
+.bar .hit{background:var(--green)}
+.bar .uncertain{background:repeating-linear-gradient(120deg,var(--soft) 0 4px,var(--sub) 4px 6px)}
+.table{padding:10px 14px 9px}
+.revert{min-height:33px;font-size:12px;font-weight:500;color:var(--sub);padding:1px 3px}
+table{font-size:14px;table-layout:fixed;width:100%;border-spacing:0;text-align:left;margin-top:2px}
+td,th{padding:7px 3px;line-height:1.55;vertical-align:middle}
+td{height:43px;border-top:1px solid var(--hair)}
+td:first-child,th:first-child{width:16%;color:var(--sub);font-size:12px;white-space:nowrap}
+td:last-child,th:last-child{text-align:right;width:20%;font-size:13px}
+td:nth-child(2){color:var(--sub)}
+th{font-size:12px;color:var(--sub);font-weight:400}
+td button{font-weight:650;padding:0;min-height:32px;gap:2px;border-radius:4px;text-decoration:underline dotted var(--hair);text-underline-offset:4px}
+td small{font-size:11px}
+td button svg{width:14px}
+td button small{margin-left:3px}
+.next{font-size:13px;font-weight:600}
+.note{color:var(--sub);font-size:12px;line-height:1.65;padding-top:6px}
+.proof{background:var(--mint);color:var(--green);display:flex;align-items:center;gap:8px;border-radius:14px;text-align:left;width:100%;padding:13px 14px;justify-content:space-between;margin-bottom:12px}
+.proof strong,.proof span{display:block}
+.proof strong{font-size:14px}
+.proof span{font-size:12px;margin-top:4px;font-weight:400}
+.proof.quiet{background:var(--paper);border:1px solid var(--hair);color:var(--ink)}
+.proof.quiet span{color:var(--sub)}
+footer{border-top:1px solid var(--hair);padding:9px 14px 15px;background:var(--bg)}
+.draft{font-size:12px;color:var(--sub)}
+.draft b{color:var(--ink);font-size:13px}
+.controls{margin:7px 0 10px;gap:7px}
+.count{display:flex;align-items:center;justify-content:space-between;flex:1;background:var(--paper);border-radius:12px;border:1px solid var(--hair);font-size:17px;min-width:0}
+.count button{min-width:42px;min-height:43px;font-size:18px}
+.count button:nth-child(2){font-size:16px;flex:1;padding:0}
+.copy{background:var(--soft);font-size:13px;min-height:44px;padding:0 10px}
+.efforts{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.efforts button{flex-direction:column;gap:1px;min-height:54px;font-size:16px;background:var(--paper);border:1px solid var(--hair);line-height:1.35}
+.efforts .good,.primary{background:var(--action);color:var(--on);border-color:var(--action)}
+.efforts small{font-size:11px}
+.efforts .good small{color:inherit;opacity:.86}
+.easy{color:var(--green)}
+.hard,.danger{color:var(--danger)}
+dialog{color:var(--ink);background:var(--paper);border:1px solid var(--hair);border-radius:20px;width:min(390px,calc(100vw - 28px));max-height:88dvh;padding:20px;box-shadow:0 24px 100px #0003}
+dialog::backdrop{background:#09090b70}
+dialog h2{font-size:18px}
+dialog h3{margin:16px 0 4px}
+dialog p{margin:9px 0;font-size:14px;line-height:1.7}
+dialog .sub{margin-top:10px}
+dialog input,dialog select{width:100%;font-size:16px;background:var(--bg);border-radius:10px;min-height:44px;padding:8px 12px;margin-top:6px;border:1px solid var(--hair)}
+dialog label{display:block;margin:13px 0 0;font-weight:550}
+dialog .inline{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+dialog .primary,dialog .danger{width:100%;margin-top:13px;min-height:44px}
+.evidence{border-bottom:1px solid var(--hair);padding:12px 0}
+.evidence b{display:block;margin-bottom:3px}
+.evidence p{font-size:13px;margin:3px 0;color:var(--sub)}
+#err{font-size:13px;color:var(--danger)}
+@media(min-width:850px) and (max-height:825px){
+.shell{padding-block:14px}
+header{min-height:50px;padding:6px 15px}
+main{padding-top:10px}
+.hero{padding-block:10px}
+.card{margin-bottom:9px}
+.proof{padding-block:10px;margin-bottom:9px}
+td{padding-block:5px}
+footer{padding-block:7px 10px}
+}
+@media(max-width:849px){
+.shell{padding:0;display:block}
+.studio{display:none}
+.phone{border:none;max-width:440px;margin:auto;min-height:100dvh;border-radius:0;box-shadow:none;display:flex;flex-direction:column;overflow:visible}
+.mobile{display:flex;align-items:center;justify-content:space-between;padding:3px 14px;gap:5px;background:var(--paper);border-bottom:1px solid var(--hair)}
+.mobile select{background:var(--paper);font-weight:600;flex:1;max-width:235px;min-height:36px}
+header{min-height:49px;padding:6px 15px}
+main{padding:10px 12px 0;flex:1}
+footer{position:sticky;bottom:0;padding-bottom:calc(10px + env(safe-area-inset-bottom))}
+.card{padding:11px 13px;margin-bottom:9px}
+.table{padding-block:7px}
+.proof{padding:11px 13px;margin-bottom:10px}
+td{padding-block:4px}
+}
+@media(max-width:360px){
+body{font-size:13px}
+main{padding:8px 9px 0}
+.card{padding:9px 11px}
+.proof strong{font-size:13px}
+.draft{font-size:11px}
+.copy{font-size:12px;padding:0 8px}
+footer{padding:7px 10px}
+td,td:last-child{font-size:12px}
+th,th:last-child{font-size:11px}
+td small{display:none}
+.value{font-size:29px}
+.goal b{font-size:13px}
+td:first-child,th:first-child{font-size:11px;padding-left:0}
+}
+@media(max-width:849px) and (max-height:660px){
+.mobile{padding-block:0}
+.mobile select,.mobile button{min-height:32px}
+header{min-height:42px;padding-block:3px}
+.hero .spread:first-child>div:first-child{display:flex;align-items:center;gap:10px}
+.hero .meta{margin:0}
+.hero .value{font-size:23px}
+.hero .edit{margin-top:0;min-height:31px}
+.goal{margin-top:6px;padding-top:6px}
+.goal .sub{margin-top:3px}
+.bar{margin-top:4px}
+.bar i{height:5px}
+.card{padding:7px 10px}
+td,th{padding-block:2px}
+td{height:36px}
+.table .note{padding-top:2px}
+footer{padding-block:5px 7px}
+.controls{margin:3px 0 6px}
+.count button,.copy{min-height:38px}
+.efforts button{min-height:46px}
+}
+@media(max-width:849px) and (max-height:600px){
+#tip{display:none}
+.card{margin-bottom:6px}
+.proof{padding:6px 10px;margin-bottom:6px}
+.proof span{font-size:11px;margin-top:1px}
+.goal .sub.short{display:none}
+}
+</style>
+</head>
+<body>
+<div class="shell">
+<aside class="studio">
+<div class="brand flex"><svg viewBox="0 0 38 28" stroke="currentColor" stroke-width="3.6" stroke-linecap="round" fill="none" aria-hidden="true"><path d="M3 10v8M9 6v16M14 14h10M29 6v16M35 10v8"/></svg>Iron Memo <small>产品交互稿</small></div>
+<h1>看见进步</h1>
+<p class="lead" id="lead">同样做了 24 次，今天有什么不同？</p>
+<div class="spread"><b>切换训练场景</b><button class="reset" data-act="reset">重置当前场景</button></div>
+<div id="scenes"></div>
+<div id="guide" class="guide"></div>
+<span class="local">模拟记录仅在本页生效。刷新后还原。</span>
+</aside>
+<div class="phone">
+<div class="mobile"><small>模拟</small><select id="picker" aria-label="切换训练场景"></select><button data-act="reset" class="reset">重置</button></div>
+<header class="flex"><h2 id="name"></h2><span id="kind" class="pill"></span><button class="round theme" aria-label="切换深浅主题" data-act="theme"></button></header>
+<main>
+<section class="card hero" id="hero" aria-live="polite"></section>
+<section class="card table">
+<div class="spread"><h3>逐组对照</h3><button id="undo" class="revert" data-act="undo">撤销上一组</button></div>
+<table><thead><tr><th>组次</th><th>上次 12/24</th><th>今天 12/30</th><th id="dimension">变化</th></tr></thead><tbody id="rows"></tbody></table>
+<div class="note" id="tip"></div>
+</section>
+<button type="button" class="proof" id="proof" data-act="proof" aria-live="polite"></button>
+</main>
+<footer>
+<div class="spread draft"><span id="draft"></span><span id="reference"></span></div>
+<div class="flex controls"><div class="count">
+<button data-act="minus" aria-label="减少">−</button>
+<button data-act="value" id="val" aria-label="调整本组次数或时长"></button>
+<button data-act="plus" aria-label="增加">+</button></div>
+<button id="copy" data-act="copy" class="copy">用上次</button></div>
+<div class="efforts"><button data-act="record" data-feel="轻松" class="easy">轻松<small>记 1 组</small></button><button class="good" data-act="record" data-feel="合适">合适<small>记 1 组</small></button><button data-act="record" data-feel="吃力" class="hard">吃力<small>记 1 组</small></button></div>
+</footer>
+</div>
+</div>
+<dialog id="dialog" aria-labelledby="paneltitle"><div class="spread"><h2 id="paneltitle"></h2><button class="round" aria-label="关闭" data-act="close">✕</button></div><div id="inside"></div></dialog>
+<script>
+'use strict'
+const $=id=>document.getElementById(id)
+const scenarios=[
+ {name:'卧推',kind:'负重',label:'整组达标',desc:'60 kg · 三组各 8 次',weight:60,prev:[10,8,6],now:[8,8],draft:8,goal:[3,8,12],
+  guide:'点「合适」记下第 3 组，再点进步提示核对。上次和今天都做了 24 次，今天三组都达到了 8 次。'},
+ {name:'卧推',kind:'负重',label:'尝试变主力',desc:'50 kg · 从一组到多组',weight:50,prev:[5,5,5],now:[5],draft:5,goal:null,peak:true,
+  guide:'再记一组 5 次，看看 50 kg 什么时候从摸高变成了主力。点开提示能查到最早那次尝试。'},
+ {name:'俯卧撑',kind:'自重',label:'自重次数',desc:'俯卧撑 · 后两组表现',prev:[15,12,9],now:[15,12],draft:11,goal:null,
+  guide:'保留前两组，记下第三组 11 次。观察单组最佳未变时，系统如何指出最后一组的进步。也可以为它设目标。'},
+ {name:'辅助引体向上',kind:'辅助',label:'减少辅助',desc:'同一器械 · 30 → 25 kg',weight:25,prevWeight:30,prev:[8,8,8],now:[8],draft:8,goal:[3,8,null],
+  guide:'这一组维持 8 次，辅助少了 5 kg。试着把今天改成 6 次，看看系统为何不再给出单一方向的判断。'},
+ {name:'平板支撑',kind:'计时',label:'计时表现',desc:'平板支撑 · 每组 1 分钟',prev:[65,59,55],now:[65,60],draft:60,goal:[3,60,75],
+  guide:'再记 60 秒，完成三组各一分钟。试试把目标调成每组 65 秒，原始时长会保留。'},
+ {name:'坐姿划船',kind:'负重',label:'漏填次数',desc:'45 kg · 补记与撤销',weight:45,prev:[8,8,7],now:[8,null,8],draft:8,goal:[3,8,12],
+  guide:'点第 2 组的「未填」，补成 8 次，再清空或撤销。观察缺失数据如何影响目标进度和前三组纪录。'}
+]
+const svg=path=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`
+const arrow=svg('<path d="m9 6 6 6-6 6"/>')
+const pencil=svg('<path d="m4 16 12-12a2.8 2.8 0 0 1 4 4L8 20l-5 1zM14 6l4 4"/>')
+const moods=['轻松','合适','吃力']
+function fresh(i){
+ const s=scenarios[i]
+ return {...s,sets:s.now.map(n=>({n,feel:'合适'})),paused:false}
+}
+const states=scenarios.map((_,i)=>fresh(i))
+let index=0,s=states[0]
+const timed=()=>s.kind==='计时'
+const unit=()=>timed()?'秒':'次'
+const level=()=>s.kind==='辅助'?'辅助 '+s.weight+' kg':s.weight?s.weight+' kg':s.kind==='自重'?'自重':'每组时长'
+function fmt(n){
+ if(n==null)return '未填'
+ if(!timed()||n<60)return n+' '+unit()
+ return Math.floor(n/60)+' 分'+(n%60?' '+(n%60)+' 秒':'钟')
+}
+const total=arr=>arr.reduce((a,b)=>a+b,0)
+const compact=arr=>arr.map(n=>n??'未填').join(' / ')+' '+unit()
+const hasGoal=()=>s.goal&&!s.paused
+const numbers=()=>s.sets.map(e=>e.n)
+const hits=min=>s.sets.flatMap(({n},i)=>n!=null&&n>=min?[i+1]:[])
+const missing=()=>s.sets.filter(e=>e.n==null).length
+function target(){
+ if(!hasGoal())return {on:false,done:false,upper:false,ids:[]}
+ const [count,min,max]=s.goal,ids=hits(min).slice(0,count)
+ const high=max?hits(max).slice(0,count):[]
+ return {on:true,count,min,max,ids,high,done:ids.length===count,upper:high.length===count}
+}
+function goalTitle(){
+ const [count,min,max]=s.goal
+ return `${count} 组 · 每组 ${min}${max?'～'+max:''} ${unit()}`
+}
+function renderHero(){
+ const g=target()
+ const value=s.weight?`${s.weight}<span>kg</span>`:timed()?'计时':'自重'
+ const meta=s.kind==='辅助'?'本次辅助量 · 上次辅助 30 kg':s.weight?(index===5?'固定器械':'杠铃总重'):timed()?'每组单独记录时长':'每组单独记录次数'
+ let goal=''
+ if(g.on){
+   const progress=g.upper?'已达上限':g.done?'已达标':g.ids.length+' / '+g.count+' 组'
+   const bars=Array.from({length:g.count},(_,i)=>`<i class="${i<g.ids.length?'hit':i<g.ids.length+missing()?'uncertain':''}"></i>`).join('')
+   let foot=g.done?'计入第 '+g.ids.join('、')+' 组':'已有 '+g.ids.length+' 组达到 '+fmt(g.min)
+   if(missing()&&!g.done)foot+='，'+missing()+' 组未填'
+   if(g.done&&g.max&&!g.upper&&g.high.length)foot+=' · '+g.high.length+' 组达到 '+fmt(g.max)
+   if(g.upper)foot+=s.sets.at(-1)?.feel==='吃力'?' · 末组吃力':' · 可保留或调整目标'
+   goal=`<div class="goal"><div class="spread"><b>${goalTitle()}</b><b class="success">${progress}</b></div><div class="bar" aria-hidden="true">${bars}</div><p class="sub${missing()||g.upper||g.ids.at(-1)>g.count?'':' short'}">${foot}</p></div>`
+ }else if(s.paused) goal=`<div class="goal"><span class="sub">已暂停　${goalTitle()}</span></div>`
+ $('hero').innerHTML=`<div class="spread"><div><span class="meta">${meta}</span><div class="value">${value}</div></div><button class="edit" data-act="goal">${s.paused?'管理目标':s.goal?'调整目标':'设目标'} ${pencil}</button></div>${goal}`
+}
+function renderTable(){
+ const k=s.sets.length
+ $('dimension').textContent=s.prevWeight?'辅助量':'变化'
+ $('undo').disabled=!k
+ const length=Math.max(s.prev.length,k)
+ $('rows').innerHTML=Array.from({length},(_,i)=>{
+   const p=s.prev[i],e=s.sets[i],v=e?.n
+   let delta='—',style=''
+   if(v!=null&&p!=null){
+     if(s.prevWeight){
+       if(p===v){delta='少 5 kg';style='success'}
+       else delta='条件不同'
+     }else{
+       delta=p===v?'持平':(v>p?'+':'−')+Math.abs(v-p)+' '+unit()
+       if(v>p)style='success'
+     }
+   }
+   const show=n=>timed()?n+' 秒':fmt(n)
+   const label=e?`<button data-act="edit" data-i="${i}" aria-label="编辑第 ${i+1} 组" class="${v==null?'success':''}">${v==null?'未填':show(v)} ${v==null?pencil:'<small>'+e.feel+'</small>'}</button>`:i===k?'<span class="next">待记录</span>':'—'
+   return `<tr><td>第 ${i+1} 组</td><td>${p==null?'—':show(p)} ${i===2&&index===0?'<small>吃力</small>':''}</td><td>${label}</td><td class="${style}">${delta}</td></tr>`
+ }).join('')
+ $('tip').textContent=missing()?'点「未填」可补记，空白不按零计算。':s.prevWeight?'上次辅助 30 kg，今天辅助 25 kg。只在次数相同时比较辅助量。':'今天截至目前 · 点今天的组次可修改。'
+}
+function renderDraft(){
+ const k=s.sets.length,prev=s.prev[k]
+ $('draft').innerHTML=`待记录　<b>第 ${k+1} 组 · ${level()}</b>`
+ $('reference').textContent=prev==null?'上次无对应组':(s.prevWeight?'上次辅助 30 kg × ':'上次 ')+fmt(prev)
+ $('val').textContent=fmt(s.draft)
+ $('copy').disabled=prev==null||!!s.prevWeight
+ $('copy').textContent=s.prevWeight?'辅助量不同':prev==null?'无对应组':'用上次'
+}
+function progress(){
+ const a=numbers(),b=s.prev,g=target()
+ const aligned=!s.prevWeight&&a.length===b.length&&!missing()
+ const complete=!s.prevWeight&&a.length>=3&&a.slice(0,3).every(n=>n!=null)
+ const firstMin=complete?Math.min(...a.slice(0,3)):null
+ const oldMin=Math.min(...b.slice(0,3))
+ const record=complete&&firstMin>oldMin
+ const later=complete&&a[0]>=b[0]&&a[1]>=b[1]&&a[2]>=b[2]&&(a[2]>b[2]||a[1]>b[1])
+ const change=i=>`第 ${i+1} 组从 ${fmt(b[i])} 到 ${fmt(a[i])}`
+ const peak=s.peak&&a.length>=2
+ const totals=aligned?(total(a)===total(b)?'两天都是 '+fmt(total(a)):'总计 '+fmt(total(b))+' → '+fmt(total(a))):''
+ const proof=[]
+ if(peak)proof.push(['50 kg 已成为主力','11/11 主力 45 kg，另试 50 kg × 5 次，标为吃力。12/18、12/24、12/30 三个训练日均以 50 kg 为主力，每天至少 2 组。'])
+ if(record)proof.push([`前三组都至少做到了 ${fmt(firstMin)}`,`比较前三组里${timed()?'最短的时长':'最少的次数'}，此前最好为 ${fmt(oldMin)}，今天为 ${fmt(firstMin)}。`])
+ if(later)proof.push(['后面的组也有进步',[1,2].filter(i=>a[i]>b[i]).map(change).join('，')+'。'])
+ if(aligned)proof.push([totals,`单组最佳 ${fmt(Math.max(...b))} → ${fmt(Math.max(...a))}。`])
+ if(s.prevWeight){
+   const ids=a.flatMap((n,i)=>n!=null&&n===b[i]?[i+1]:[])
+   if(ids.length)proof.push(['同样的次数，辅助少了 5 kg',`第 ${ids.join('、')} 组均为 8 次，辅助从 30 kg 降到 25 kg。`])
+ }
+ let headline='上次做了 '+b.length+' 组',detail='点击查看上次组次和体感',quiet=true
+ if(g.done){
+   headline=g.upper?`${g.count} 组都达到上限 ${fmt(g.max)}`:`已完成 ${g.count} 组，每组至少 ${fmt(g.min)}`
+   detail=aligned&&a[2]>b[2]?totals+'，'+change(2):proof[0]?.[0]||'点开核对计入目标的组次'
+   if(g.ids.at(-1)>g.count)detail='计入第 '+g.ids.join('、')+' 组，点开看对照依据。'
+   quiet=false
+ }else if(missing()){
+   headline=`有 ${missing()} 组未填${timed()?'时长':'次数'}`
+   detail='可补记实际成绩，未填的组不会被判为退步。'
+ }else if(s.prevWeight&&a.length){
+   const i=a.findLastIndex((n,j)=>n!=null&&b[j]!=null)
+   if(i>=0){
+     quiet=b[i]!==a[i]
+     headline=quiet?'辅助和次数都变了，分别看':'同样做 '+fmt(a[i])+'，辅助少了 5 kg'
+     detail=`第 ${i+1} 组 · 辅助 30 kg × ${b[i]} → 25 kg × ${a[i]} 次`
+   }
+ }else if(peak||record||later){
+   headline=proof[0][0]
+   detail=peak?'最初只试了一组，最近三个训练日都用它作主力。':later?change(a[2]>b[2]?2:1):proof[0][1]
+   quiet=false
+ }else if(a.length){
+   const m=Math.min(a.length,b.length)
+   headline=`前 ${m} 组合计 ${fmt(total(a.slice(0,m)))}`
+   detail=`上次前 ${m} 组为 ${fmt(total(b.slice(0,m)))}。点开看逐组依据。`
+ }
+ return {headline,detail,quiet,proof,firstMin,oldMin}
+}
+function render(){
+ s=states[index]
+ $('name').textContent=s.name
+ $('lead').textContent=['同样做了 24 次，今天有什么不同？','第一次摸高后，哪天开始练得更稳定了？','第一组没变，最后一组多做了几次？','器械上的数字变小了，意味着什么？','每一组都坚持到了一分钟吗？','漏填了一组，应该怎么算？'][index]
+ $('kind').textContent=s.kind
+ $('picker').value=index
+ document.querySelectorAll('#scenes button').forEach((b,i)=>b.setAttribute('aria-pressed',i===index))
+ $('guide').innerHTML=`<b>试一试</b><p>${s.guide}</p>`
+ renderHero();renderTable();renderDraft()
+ const p=progress()
+ $('proof').className='proof'+(p.quiet?' quiet':'')
+ $('proof').innerHTML=`<div><strong>${p.headline}</strong><span>${p.detail}</span></div>${arrow}`
+}
+const dialog=$('dialog')
+function panel(title,contents){
+ $('paneltitle').textContent=title
+ $('inside').innerHTML=contents+'<div id="err" role="alert"></div>'
+ dialog.showModal()
+}
+function closeAndRender(){
+ dialog.close()
+ render()
+}
+function proofPanel(){
+ const g=target(),p=progress(),a=numbers()
+ const rows=[]
+ const proof=(title,text)=>rows.push(`<div class="evidence"><b>${title}</b><p>${text}</p></div>`)
+ if(g.on)proof(goalTitle(),(g.ids.length?'计入基础目标的是第 '+g.ids.join('、')+' 组。':'还没有确认达标的组。')+(g.max&&g.high.length?'上限单独统计，计入第 '+g.high.join('、')+' 组。':'')+(missing()?'未填项不参与达标判断。':'')+'当天累计够 '+g.count+' 组就能完成目标。')
+ proof('12/24　'+(s.prevWeight?'辅助 30 kg':level()),compact(s.prev)+(index===0?'，第 3 组吃力。':''))
+ proof('12/30　'+level()+' · 截至目前',a.length?a.map((n,i)=>fmt(n)+'（'+s.sets[i].feel+'）').join('、'):'还没记录')
+ if(s.peak&&!a.length)proof('此前的主力重量','12/18 和 12/24 都以 50 kg 为主力。')
+ p.proof.forEach(row=>proof(...row))
+ if(p.firstMin!=null&&p.firstMin<=p.oldMin)proof(timed()?'前三组最短时长':'前三组最少次数',`上次 ${fmt(p.oldMin)}，今天 ${fmt(p.firstMin)}。固定看前 3 组，不挑成绩最好的三组。`)
+ if(s.prevWeight)proof('为什么不标次数增减？','同一台器械，辅助从 30 kg 降到 25 kg。只有次数相同的组才单独说明辅助量差值。')
+ else if(missing()||a.length!==s.prev.length)proof('为什么不比全部组的总量？','两天组数相同、组次都填齐时再比较。空白没有被算成零。')
+ panel('对照依据',rows.join('')+'<p class="sub">本页只使用示例记录。记录日期均为模拟日期。</p><button data-act="close" class="primary">知道了</button>')
+}
+function field(label,id,value){
+ return `<label>${label}<input id="${id}" inputmode="numeric" maxlength="4" autocomplete="off" value="${value??''}"></label>`
+}
+function read(id,optional=false,max=9999){
+ const v=$(id).value.trim()
+ if(optional&&!v)return null
+ if(!/^\d+$/.test(v)||+v<1||+v>max){
+   $(id).focus()
+   throw Error('请填写 1 至 '+max+' 的整数。')
+ }
+ return Number(v)
+}
+function editGoal(){
+ const [n,lo,hi]=s.goal??[3,s.draft??(timed()?60:8),null]
+ panel(s.goal?'调整训练目标':'设置训练目标',`<p>${s.name} · ${level()}</p><form id="form">
+ ${field('目标组数','n',n)}
+ <div class="inline">${field('每组至少（'+unit()+'）','lo',lo)}${field('上限（选填）','hi',hi)}</div>
+ <p class="sub">今天在这个条件下，累计够目标组数就算完成。可设置上限，用于提示下一阶段。保存后今天的组会一起重算。</p>
+ <button type="submit" class="primary">${s.paused?'保存并恢复目标':'保存目标'}</button></form>
+ ${s.goal?`<div class="spread"><button data-act="pause">${s.paused?'恢复目标':'暂停目标'}</button><button data-act="end" class="danger" style="margin:0;width:auto">结束目标</button></div>`:''}`)
+ $('form').onsubmit=e=>{
+   e.preventDefault()
+   try{
+     const count=read('n',false,20),min=read('lo'),max=read('hi',true)
+     if(max!=null&&max<=min)throw Error('上限要高于最低要求。固定目标可以留空。')
+     s.goal=[count,min,max];s.paused=false
+     closeAndRender()
+   }catch(e){$('err').textContent=e.message}
+ }
+}
+function editSet(i){
+ const e=i==null?null:s.sets[i]
+ panel(e?'编辑第 '+(i+1)+' 组':'调整待记录的一组',`<p>${s.name} · ${level()}</p>
+ <form id="form">${field(timed()?'本组时长（秒）':'本组次数','amount',e?e.n:s.draft)}
+ ${e?`<label>体感<select id="feel">${moods.map(f=>`<option ${e.feel===f?'selected':''}>${f}</option>`).join('')}</select></label>`:''}
+ <p class="sub">${e?'留空表示没有记录这组的数值，仍然保留组次和体感。':'仅调整待记录值。选择体感后才会记入今天。'}</p>
+ <button class="primary" type="submit">${e?'保存修改':'应用到待记录'}</button></form>`)
+ $('form').onsubmit=event=>{
+   event.preventDefault()
+   try{
+     const n=read('amount',true)
+     if(e){e.n=n;e.feel=$('feel').value}
+     else s.draft=n
+     closeAndRender()
+   }catch(err){$('err').textContent=err.message}
+ }
+}
+function theme(){
+ document.querySelector('.theme').innerHTML=document.documentElement.classList.contains('dark')
+  ?svg('<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4M17.6 17.6 19 19M19 5l-1.4 1.4M6.4 17.6 5 19"/>')
+  :svg('<path d="M21 12.8A9.2 9.2 0 0 1 11.2 3 9.2 9.2 0 1 0 21 12.8z"/>')
+}
+$('scenes').innerHTML=scenarios.map((ex,i)=>`<button data-act="scene" data-i="${i}">${ex.label}<small>${ex.desc}</small></button>`).join('')
+scenarios.forEach((ex,i)=>$('picker').add(new Option(ex.label+' · '+ex.name,i)))
+$('picker').onchange=()=>{index=+$('picker').value;render()}
+document.addEventListener('click',event=>{
+ const b=event.target.closest('button[data-act]')
+ if(!b||b.disabled)return
+ const {act,i,feel}=b.dataset
+ switch(act){
+   case 'scene':index=+i;break
+   case 'theme':document.documentElement.classList.toggle('dark');theme();return
+   case 'reset':states[index]=fresh(index);break
+   case 'goal':return editGoal()
+   case 'pause':s.paused=!s.paused;return closeAndRender()
+   case 'end':s.goal=null;s.paused=false;return closeAndRender()
+   case 'edit':return editSet(+i)
+   case 'value':return editSet(null)
+   case 'plus':s.draft=Math.min(9999,(s.draft??0)+1);return renderDraft()
+   case 'minus':s.draft=Math.max(1,(s.draft??2)-1);return renderDraft()
+   case 'copy':s.draft=s.prev[s.sets.length]??null;return renderDraft()
+   case 'record':s.sets.push({n:s.draft,feel});break
+   case 'undo':if(s.sets.length)s.draft=s.sets.pop().n;break
+   case 'proof':return proofPanel()
+   case 'close':dialog.close();return
+ }
+ render()
+})
+theme()
+render()
+</script>
+</body>
+</html>

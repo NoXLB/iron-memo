@@ -125,6 +125,7 @@ export function BackupPanel({
 }: BackupPanelProps) {
   const [maintainText, setMaintainText] = useState(String(data.settings.maintainAlertThreshold));
   const [inactiveText, setInactiveText] = useState(String(data.settings.inactivityThresholdDays));
+  const [restTimerOn, setRestTimerOn] = useState(data.settings.restTimerEnabled === true);
   const [profileTexts, setProfileTexts] = useState<ProfileInputTexts>(() => profileToTexts(data.settings.profile));
   const [settingsError, setSettingsError] = useState('');
   const [pending, setPending] = useState<PendingImport | null>(null);
@@ -149,10 +150,12 @@ export function BackupPanel({
   useEffect(() => {
     setMaintainText(String(data.settings.maintainAlertThreshold));
     setInactiveText(String(data.settings.inactivityThresholdDays));
+    setRestTimerOn(data.settings.restTimerEnabled === true);
     setProfileTexts(profileToTexts(data.settings.profile));
   }, [
     data.settings.maintainAlertThreshold,
     data.settings.inactivityThresholdDays,
+    data.settings.restTimerEnabled,
     data.settings.profile,
   ]);
 
@@ -222,6 +225,7 @@ export function BackupPanel({
       maintainAlertThreshold: maintain,
       inactivityThresholdDays: inactive,
       bodyGoal: getBodyGoal(data.settings),
+      ...(restTimerOn ? { restTimerEnabled: true } : {}),
     };
     if (profile) nextSettings.profile = profile;
 
@@ -513,6 +517,26 @@ export function BackupPanel({
         <p className="text-secondary bg-subtle rounded-xl px-3 py-2.5 text-[12px] leading-relaxed">
           阶段首次记录计 1 次。超过设定天数只隐藏提示，继续使用相同重量和单位时保留次数。提示所需维持次数须为大于等于 2 的整数，搁置天数须为大于等于 1 的整数。
         </p>
+        <div className="bg-app rounded-xl p-3" data-testid="rest-timer-setting">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-primary text-[12px] font-medium">组间计时（选填，默认关闭）</p>
+              <p className="text-secondary mt-0.5 text-[11px] leading-relaxed">
+                打开后，只有今天成功记组才从零开始正计时，下一次记组重置；编辑、补记、撤销不启动。显示「距记组」，可暂停或关闭，不响铃、不设标准休息时长，不计入训练表现。
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={restTimerOn}
+              data-testid="rest-timer-toggle"
+              onClick={() => setRestTimerOn((v) => !v)}
+              className={`h-8 shrink-0 rounded-full px-3 text-[12px] font-medium ${restTimerOn ? 'btn-primary' : 'btn-secondary'}`}
+            >
+              {restTimerOn ? '已开启' : '已关闭'}
+            </button>
+          </div>
+        </div>
       </section>
 
       <div className="border-subtle border-t" />
@@ -739,7 +763,7 @@ export function BackupPanel({
           导出备份
         </h3>
         <p className="text-secondary text-[12px] leading-relaxed">
-          导出全部部位、动作、训练日志、身体记录（如有）、关注点偏好与当前主题（<span className="tabular-nums">{theme === 'dark' ? '深色' : '浅色'}</span>）为标准 JSON 文件。本地筛选值不会导出。无身体数据时保持 version 1；含身体记录或非默认关注点时使用 version 2，避免旧客户端误存丢字段。
+          导出全部部位、动作、训练日志、训练类型、个人目标、身体记录（如有）、关注点偏好、组间计时设置与当前主题（<span className="tabular-nums">{theme === 'dark' ? '深色' : '浅色'}</span>）为标准 JSON 文件。本地筛选值不会导出。纯训练数据且不含新类型/目标/组间计时时保持 version 1；含身体记录或非默认关注点时为 version 2；含训练类型、个人目标或组间计时设置时使用 version 3（可同时包含身体记录），避免旧客户端误存丢字段。云端备份同样支持保存与恢复 version 3 快照。
         </p>
         <button
           type="button"

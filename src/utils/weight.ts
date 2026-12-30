@@ -121,11 +121,17 @@ export interface WeightStringValues {
 }
 
 /** 从已校验的配重还原输入值，保留杠铃空杆和单边重量。 */
-export function weightToInputs(source: BuiltLogFields): WeightStringValues {
+export function weightToInputs(source: {
+  calcType?: CalcType;
+  totalWeight?: number;
+  baseWeight?: number;
+  sideWeight?: number;
+}): WeightStringValues {
   const format = (value: number) => formatWeightMilli(weightToMilli(value));
-  if (source.calcType === 'machine') return { weight: format(source.totalWeight) };
+  const calcType: CalcType = source.calcType ?? 'machine';
+  if (calcType === 'machine') return { weight: format(source.totalWeight ?? 0) };
   const sideWeight = format(source.sideWeight ?? 0);
-  return source.calcType === 'barbell'
+  return calcType === 'barbell'
     ? { baseWeight: format(source.baseWeight ?? 0), sideWeight }
     : { sideWeight };
 }
@@ -203,14 +209,14 @@ export function buildLogFields(
 }
 
 export interface FormulaSource {
-  calcType: CalcType;
+  calcType?: CalcType;
   baseWeight?: number;
   sideWeight?: number;
 }
 
 /** 首页第二行左侧的紧凑公式 */
 export function formulaCompact(log: FormulaSource): string {
-  if (log.calcType === 'machine') return '固定器械';
+  if (log.calcType === 'machine' || log.calcType === undefined) return '固定器械';
   if (log.calcType === 'barbell') {
     const base = formatWeightMilli(weightToMilli(log.baseWeight ?? 0));
     const side = formatWeightMilli(weightToMilli(log.sideWeight ?? 0));
@@ -222,7 +228,7 @@ export function formulaCompact(log: FormulaSource): string {
 
 /** 详情页的完整配重公式 */
 export function formulaLong(log: FormulaSource): string {
-  if (log.calcType === 'machine') return '固定器械';
+  if (log.calcType === 'machine' || log.calcType === undefined) return '固定器械';
   if (log.calcType === 'barbell') {
     const base = formatWeightMilli(weightToMilli(log.baseWeight ?? 0));
     const side = formatWeightMilli(weightToMilli(log.sideWeight ?? 0));

@@ -10,6 +10,8 @@ import type {
   SetEntry,
   Settings,
   Theme,
+  TrainingGoal,
+  TrainingType,
   UserProfile,
   WorkoutLog,
 } from '../types';
@@ -32,7 +34,14 @@ import {
   validateInactivityThreshold,
   validateMaintainThreshold,
   validateReps,
+  validateDurationSec,
 } from './workout';
+import {
+  TRAINING_TYPE_LABELS,
+  isTrainingType,
+  usesWeight,
+} from './trainingTypes';
+import { MAX_GOAL_SET_COUNT } from './goals';
 import {
   isCalcType,
   isUnitAllowedForType,
@@ -144,6 +153,319 @@ function describeLog(index: number, log: Record<string, unknown>): string {
   return `日志 ${id}（${date}）`;
 }
 
+const WEIGHT_ONLY_FIELDS = ['calcType', 'unit', 'totalWeight', 'baseWeight', 'sideWeight'] as const;
+
+/** 归一化自重 / 计时的单条日志（仅逐组记录，不含配重字段） */
+function normalizeNonWeightLog(
+  log: Record<string, unknown>,
+  logPath: string,
+  logLabel: string,
+  type: TrainingType,
+  push: (path: string, message: string) => void,
+): WorkoutLog | null {
+  let ok = true;
+  const typeLabel = TRAINING_TYPE_LABELS[type];
+  for (const field of WEIGHT_ONLY_FIELDS) {
+    if (log[field] !== undefined) {
+      push(`${logPath}.${field}`, `${logLabel}：${typeLabel}记录不包含配重字段 ${field}`);
+      ok = false;
+    }
+  }
+  if (!Array.isArray(log.entries) || log.entries.length === 0) {
+    push(`${logPath}.entries`, `${logLabel}：${typeLabel}记录需要非空逐组明细`);
+    return null;
+  }
+  const entries: SetEntry[] = [];
+  const entryIds = new Set<string>();
+  log.entries.forEach((rawEntry, entryIndex) => {
+    const entryPath = `${logPath}.entries[${entryIndex}]`;
+    if (!isPlainObject(rawEntry)) {
+      push(entryPath, `${logLabel}：第 ${entryIndex + 1} 组记录必须是对象`);
+      ok = false;
+      return;
+    }
+    const entryLabel = `${logLabel} 第 ${entryIndex + 1} 组`;
+    let entryOk = true;
+    if (typeof rawEntry.id !== 'string' || rawEntry.id.trim() === '') {
+      push(`${entryPath}.id`, `${entryLabel}：组 ID 不能为空`);
+      entryOk = false;
+    } else if (entryIds.has(rawEntry.id)) {
+      push(`${entryPath}.id`, `${entryLabel}：同日组 ID「${rawEntry.id}」重复`);
+      entryOk = false;
+    } else {
+      entryIds.add(rawEntry.id);
+    }
+    if (rawEntry.trainingType !== undefined && rawEntry.trainingType !== type) {
+      push(`${entryPath}.trainingType`, `${entryLabel}：训练类型与所属日志不一致`);
+      entryOk = false;
+    }
+    for (const field of WEIGHT_ONLY_FIELDS) {
+      if (rawEntry[field] !== undefined) {
+        push(`${entryPath}.${field}`, `${entryLabel}：${typeLabel}组记录不包含配重字段 ${field}`);
+        entryOk = false;
+      }
+    }
+    let feeling: EffortLevel | undefined;
+    if (rawEntry.feeling !== undefined) {
+      if (!isEffortLevel(rawEntry.feeling)) {
+        push(`${entryPath}.feeling`, `${entryLabel}：体感必须是 easy / good / hard`);
+        entryOk = false;
+      } else feeling = rawEntry.feeling;
+    }
+    let reps: number | undefined;
+    if (rawEntry.reps !== undefined) {
+      if (type === 'timed') {
+        push(`${entryPath}.reps`, `${entryLabel}：计时组不记录次数`);
+        entryOk = false;
+      } else {
+        const repsCheck = validateReps(rawEntry.reps);
+        if (!repsCheck.ok) {
+          push(`${entryPath}.reps`, `${entryLabel}：${repsCheck.error}`);
+          entryOk = false;
+        } else reps = repsCheck.value;
+      }
+    }
+    let durationSec: number | undefined;
+    if (rawEntry.durationSec !== undefined) {
+      if (type !== 'timed') {
+        push(`${entryPath}.durationSec`, `${entryLabel}：只有计时组记录时长`);
+        entryOk = false;
+      } else {
+        const durationCheck = validateDurationSec(rawEntry.durationSec);
+        if (!durationCheck.ok) {
+          push(`${entryPath}.durationSec`, `${entryLabel}：${durationCheck.error}`);
+          entryOk = false;
+        } else durationSec = durationCheck.value;
+      }
+    }
+    if (rawEntry.legacyOrigin !== undefined && typeof rawEntry.legacyOrigin !== 'boolean') {
+      push(`${entryPath}.legacyOrigin`, `${entryLabel}：legacyOrigin 必须是布尔值`);
+      entryOk = false;
+    }
+    if (entryOk) {
+      const entry: SetEntry = { id: rawEntry.id as string, trainingType: type };
+      if (feeling !== undefined) entry.feeling = feeling;
+      if (reps !== undefined) entry.reps = reps;
+      if (durationSec !== undefined) entry.durationSec = durationSec;
+      if (rawEntry.legacyOrigin === true) entry.legacyOrigin = true;
+      entries.push(entry);
+    } else {
+      ok = false;
+    }
+  });
+  if (!ok) return null;
+  return {
+    id: log.id as string,
+    date: log.date as string,
+    trainingType: type,
+    entries,
+  };
+}
+
+/** 归一化并校验个人目标数组 */
+function normalizeGoals(
+  rawGoals: unknown,
+  basePath: string,
+  exLabel: string,
+  push: (path: string, message: string) => void,
+): TrainingGoal[] | undefined {
+  if (!Array.isArray(rawGoals)) {
+    push(basePath, `${exLabel}：goals 必须是数组`);
+    return undefined;
+  }
+  const goals: TrainingGoal[] = [];
+  const ids = new Set<string>();
+  let activeOrPaused = 0;
+  rawGoals.forEach((raw, index) => {
+    const path = `${basePath}[${index}]`;
+    if (!isPlainObject(raw)) {
+      push(path, `${exLabel}：第 ${index + 1} 个目标必须是对象`);
+      return;
+    }
+    let ok = true;
+    if (typeof raw.id !== 'string' || raw.id.trim() === '') {
+      push(`${path}.id`, `${exLabel}：目标 ID 不能为空`);
+      ok = false;
+    } else if (ids.has(raw.id)) {
+      push(`${path}.id`, `${exLabel}：目标 ID「${raw.id}」重复`);
+      ok = false;
+    } else ids.add(raw.id);
+
+    const trainingType = raw.trainingType;
+    if (!isTrainingType(trainingType)) {
+      push(`${path}.trainingType`, `${exLabel}：目标训练类型无效`);
+      return;
+    }
+    if (raw.status !== 'active' && raw.status !== 'paused' && raw.status !== 'ended') {
+      push(`${path}.status`, `${exLabel}：目标状态无效`);
+      ok = false;
+    }
+    if (raw.status === 'active' || raw.status === 'paused') activeOrPaused += 1;
+
+    if (!Number.isInteger(raw.setCount) || (raw.setCount as number) < 1 || (raw.setCount as number) > MAX_GOAL_SET_COUNT) {
+      push(`${path}.setCount`, `${exLabel}：目标组数需为 1–${MAX_GOAL_SET_COUNT} 的整数`);
+      ok = false;
+    }
+    if (!Number.isInteger(raw.minValue) || (raw.minValue as number) < 1 || (raw.minValue as number) > 9999) {
+      push(`${path}.minValue`, `${exLabel}：每组最低要求需为 1–9999 的整数`);
+      ok = false;
+    }
+    if (raw.maxValue !== undefined) {
+      if (!Number.isInteger(raw.maxValue) || (raw.maxValue as number) < 1 || (raw.maxValue as number) > 9999) {
+        push(`${path}.maxValue`, `${exLabel}：进阶目标需为 1–9999 的整数`);
+        ok = false;
+      } else if (Number.isInteger(raw.minValue) && (raw.maxValue as number) <= (raw.minValue as number)) {
+        push(`${path}.maxValue`, `${exLabel}：进阶目标必须高于最低要求`);
+        ok = false;
+      }
+    }
+    if (!isValidDateString(raw.startDate)) {
+      push(`${path}.startDate`, `${exLabel}：目标生效日期无效`);
+      ok = false;
+    }
+    if (raw.endDate !== undefined) {
+      if (!isValidDateString(raw.endDate)) {
+        push(`${path}.endDate`, `${exLabel}：目标结束日期无效`);
+        ok = false;
+      } else if (isValidDateString(raw.startDate) && raw.endDate < raw.startDate) {
+        push(`${path}.endDate`, `${exLabel}：目标结束日期不能早于生效日期`);
+        ok = false;
+      }
+    }
+    if ((raw.status === 'active' || raw.status === 'paused') && raw.endDate !== undefined) {
+      push(`${path}.endDate`, `${exLabel}：进行中或暂停的目标不应有结束日期`);
+      ok = false;
+    }
+
+    const normalized: TrainingGoal = {
+      id: String(raw.id ?? ''),
+      trainingType,
+      status: raw.status as TrainingGoal['status'],
+      setCount: raw.setCount as number,
+      minValue: raw.minValue as number,
+      startDate: raw.startDate as string,
+    };
+    if (raw.maxValue !== undefined) normalized.maxValue = raw.maxValue as number;
+    if (raw.endDate !== undefined) normalized.endDate = raw.endDate as string;
+    if (raw.pausedPeriods !== undefined) {
+      if (!Array.isArray(raw.pausedPeriods)) {
+        push(`${path}.pausedPeriods`, `${exLabel}：暂停区间必须是数组`);
+        ok = false;
+      } else {
+        const periods: { start: string; end?: string }[] = [];
+        let prevStart = '';
+        const goalEnd = raw.status === 'ended' && isValidDateString(raw.endDate) ? (raw.endDate as string) : null;
+        const afterGoalEnd = goalEnd ? addCalendarDays(goalEnd, 1) : null;
+        for (let p = 0; p < raw.pausedPeriods.length; p += 1) {
+          const item = raw.pausedPeriods[p];
+          const pp = `${path}.pausedPeriods[${p}]`;
+          if (!isPlainObject(item)) {
+            push(pp, `${exLabel}：暂停区间必须是对象`);
+            ok = false;
+            continue;
+          }
+          if (!isValidDateString(item.start)) {
+            push(`${pp}.start`, `${exLabel}：暂停开始日期无效`);
+            ok = false;
+            continue;
+          }
+          if (item.end !== undefined && !isValidDateString(item.end)) {
+            push(`${pp}.end`, `${exLabel}：暂停结束日期无效`);
+            ok = false;
+            continue;
+          }
+          const start = item.start as string;
+          let end: string | undefined = item.end as string | undefined;
+          if (end !== undefined && end < start) {
+            push(`${pp}.end`, `${exLabel}：暂停结束日期不能早于开始日期`);
+            ok = false;
+            continue;
+          }
+          if (isValidDateString(raw.startDate) && start < raw.startDate) {
+            push(`${pp}.start`, `${exLabel}：暂停开始日期不能早于目标生效日期`);
+            ok = false;
+            continue;
+          }
+          // 同日暂停并恢复产生的零长度区间：静默移除（不是数据损坏）
+          if (end !== undefined && end === start) continue;
+          if (end === undefined) {
+            if (raw.status === 'ended') {
+              // 已结束目标不能保留未闭合暂停：位于结束日之后的异常区间移除；覆盖到结束日的部分按结束日次日闭合
+              if (!goalEnd || !afterGoalEnd || start > goalEnd) continue;
+              end = afterGoalEnd;
+            } else if (p < raw.pausedPeriods.length - 1) {
+              push(`${pp}.end`, `${exLabel}：非末尾的暂停区间必须有结束日期`);
+              ok = false;
+              continue;
+            } else if (raw.status === 'active') {
+              // 进行中的目标不应停留在未闭合的暂停区间：移除
+              continue;
+            }
+          }
+          if (goalEnd && afterGoalEnd) {
+            if (start > goalEnd) continue;
+            if (end !== undefined && end > afterGoalEnd) end = afterGoalEnd;
+          }
+          if (prevStart && start < prevStart) {
+            push(`${pp}.start`, `${exLabel}：暂停区间需按时间升序且不能重叠`);
+            ok = false;
+            continue;
+          }
+          prevStart = end ?? start;
+          const period: { start: string; end?: string } = { start };
+          if (end !== undefined) period.end = end;
+          periods.push(period);
+        }
+        if (periods.length > 0) normalized.pausedPeriods = periods;
+      }
+    }
+
+    if (usesWeight(trainingType)) {
+      let calcType: CalcType = 'machine';
+      if (!isCalcType(raw.calcType)) {
+        push(`${path}.calcType`, `${exLabel}：目标计重类型无效`);
+        ok = false;
+      } else if (trainingType === 'assisted' && raw.calcType !== 'machine') {
+        push(`${path}.calcType`, `${exLabel}：辅助目标只支持固定器械`);
+        ok = false;
+      } else calcType = raw.calcType;
+      let unit = '';
+      if (typeof raw.unit !== 'string') {
+        push(`${path}.unit`, `${exLabel}：目标单位必须是文本`);
+        ok = false;
+      } else {
+        unit = normalizeUnit(raw.unit);
+        if (unit === '') {
+          push(`${path}.unit`, `${exLabel}：目标单位不能为空`);
+          ok = false;
+        }
+        // 注意：历史/旧客户端异常写入的「计重方式 + 单位」不匹配组合（如 barbell + 片）
+        // 这里保留原值并允许读取，避免整份记录被写入保护锁死；不猜测换算关系。
+        // 新的目标保存由 validateGoalDraft 严格拦截，界面会提示用户重新确认数值和单位或结束目标。
+      }
+      const weight = numberToMilli(raw.weight, { label: trainingType === 'assisted' ? '辅助量' : '目标重量' });
+      if (!weight.ok) {
+        push(`${path}.weight`, `${exLabel}：${weight.error}`);
+        ok = false;
+      } else normalized.weight = milliToNumber(weight.milli);
+      normalized.calcType = calcType;
+      normalized.unit = unit;
+    } else {
+      for (const field of ['calcType', 'unit', 'weight'] as const) {
+        if (raw[field] !== undefined) {
+          push(`${path}.${field}`, `${exLabel}：${TRAINING_TYPE_LABELS[trainingType]}目标不包含字段 ${field}`);
+          ok = false;
+        }
+      }
+    }
+    if (ok) goals.push(normalized);
+  });
+  if (activeOrPaused > 1) {
+    push(basePath, `${exLabel}：每个动作最多设置一个进行中或暂停的目标`);
+  }
+  return goals;
+}
+
 // ---------------------------------------------------------------------------
 // 核心数据归一化与全量校验（本地读取与备份导入共用）
 // ---------------------------------------------------------------------------
@@ -184,8 +506,8 @@ export function normalizeBackupObject(
   if (!isPlainObject(raw)) {
     return { ok: false, errors: [{ path: '$', message: '备份内容必须是一个 JSON 对象' }] };
   }
-  if (raw.version !== 1 && raw.version !== 2) {
-    push('version', `不支持的备份版本：${String(raw.version ?? '缺失')}（支持 version: 1 或 version: 2）`);
+  if (raw.version !== 1 && raw.version !== 2 && raw.version !== 3) {
+    push('version', `不支持的备份版本：${String(raw.version ?? '缺失')}（支持 version: 1、2 或 3）`);
     return { ok: false, errors };
   }
 
@@ -203,6 +525,7 @@ export function normalizeBackupObject(
   let inactivityThresholdDays = DEFAULT_SETTINGS.inactivityThresholdDays;
   let theme: Theme | undefined;
   let bodyGoal: BodyGoal | undefined;
+  let restTimerEnabled: boolean | undefined;
   if (raw.settings !== undefined) {
     if (!isPlainObject(raw.settings)) {
       push('settings', 'settings 必须是对象');
@@ -229,6 +552,13 @@ export function normalizeBackupObject(
           bodyGoal = s.bodyGoal;
         }
       }
+      if (s.restTimerEnabled !== undefined) {
+        if (typeof s.restTimerEnabled !== 'boolean') {
+          push('settings.restTimerEnabled', 'settings.restTimerEnabled 必须是布尔值');
+        } else if (s.restTimerEnabled) {
+          restTimerEnabled = true;
+        }
+      }
     }
   }
   let profile: UserProfile | undefined;
@@ -240,6 +570,7 @@ export function normalizeBackupObject(
   const settings: Settings = { maintainAlertThreshold, inactivityThresholdDays };
   if (profile) settings.profile = profile;
   if (bodyGoal && hasNonDefaultBodyGoal(bodyGoal)) settings.bodyGoal = bodyGoal;
+  if (restTimerEnabled) settings.restTimerEnabled = true;
 
   // ---- bodyParts ----
   const bodyParts: string[] = [];
@@ -332,6 +663,16 @@ export function normalizeBackupObject(
         }
       }
 
+      // 归一后的训练类型（缺省为 weighted，不写入显式 weighted 以保持旧数据形状）
+      let exerciseTrainingType: TrainingType | undefined;
+      if (ex.trainingType !== undefined) {
+        if (!isTrainingType(ex.trainingType)) {
+          push(`${base}.trainingType`, `${exLabel}：训练类型无效（仅支持 weighted / bodyweight / assisted / timed）`);
+        } else if (ex.trainingType !== 'weighted') {
+          exerciseTrainingType = ex.trainingType;
+        }
+      }
+
       // logs
       const logs: WorkoutLog[] = [];
       const logIds = new Set<string>();
@@ -384,12 +725,34 @@ export function normalizeBackupObject(
             }
           }
 
+          // 训练类型：缺省 weighted（旧版数据）
+          let logTrainingType: TrainingType = 'weighted';
+          if (log.trainingType !== undefined) {
+            if (!isTrainingType(log.trainingType)) {
+              push(`${logPath}.trainingType`, `${logLabel}：训练类型无效`);
+              logOk = false;
+            } else {
+              logTrainingType = log.trainingType;
+            }
+          }
+          if (!usesWeight(logTrainingType)) {
+            if (logOk) {
+              const simpleLog = normalizeNonWeightLog(log, logPath, logLabel, logTrainingType, push);
+              if (simpleLog) logs.push(simpleLog);
+            }
+            return;
+          }
+
           let calcType: CalcType = 'machine';
           if (!isCalcType(log.calcType)) {
             push(`${logPath}.calcType`, `${logLabel}：计重类型无效（仅支持 machine / barbell / dumbbell）`);
             logOk = false;
           } else {
             calcType = log.calcType;
+          }
+          if (logTrainingType === 'assisted' && calcType !== 'machine') {
+            push(`${logPath}.calcType`, `${logLabel}：辅助动作只支持固定器械`);
+            logOk = false;
           }
 
           let unit = '';
@@ -477,6 +840,10 @@ export function normalizeBackupObject(
                 }
                 const entryLabel = `${logLabel} 第 ${entryIndex + 1} 组`;
                 let entryOk = true;
+                if (rawEntry.trainingType !== undefined && rawEntry.trainingType !== logTrainingType) {
+                  push(`${entryPath}.trainingType`, `${entryLabel}：训练类型与所属日志不一致`);
+                  entryOk = false;
+                }
 
                 let entryId = '';
                 if (typeof rawEntry.id !== 'string' || rawEntry.id.trim() === '') {
@@ -495,6 +862,9 @@ export function normalizeBackupObject(
                 let entryCalcType: CalcType = 'machine';
                 if (!isCalcType(rawEntry.calcType)) {
                   push(`${entryPath}.calcType`, `${entryLabel}：计重类型无效`);
+                  entryOk = false;
+                } else if (logTrainingType === 'assisted' && rawEntry.calcType !== 'machine') {
+                  push(`${entryPath}.calcType`, `${entryLabel}：辅助动作只支持固定器械`);
                   entryOk = false;
                 } else {
                   entryCalcType = rawEntry.calcType;
@@ -597,6 +967,7 @@ export function normalizeBackupObject(
                     unit: entryUnit,
                     totalWeight: milliToNumber(entryTotal.milli),
                   };
+                  if (logTrainingType === 'assisted') normalizedEntry.trainingType = 'assisted';
                   if (entryCalcType === 'barbell') {
                     normalizedEntry.baseWeight = entryBaseWeight;
                     normalizedEntry.sideWeight = entrySideWeight;
@@ -625,6 +996,7 @@ export function normalizeBackupObject(
               unit,
               totalWeight: milliToNumber(total.milli),
             };
+            if (logTrainingType === 'assisted') normalizedLog.trainingType = 'assisted';
             if (calcType === 'barbell') {
               normalizedLog.baseWeight = baseWeight;
               normalizedLog.sideWeight = sideWeight;
@@ -647,9 +1019,12 @@ export function normalizeBackupObject(
       const latest = sortedLogs.length > 0 ? sortedLogs[sortedLogs.length - 1] : null;
       let defaultCalcType: CalcType;
       let defaultUnit: string;
-      if (latest) {
+      if (latest && latest.calcType !== undefined && latest.unit !== undefined) {
         defaultCalcType = latest.calcType;
         defaultUnit = latest.unit;
+      } else if (latest) {
+        defaultCalcType = 'machine';
+        defaultUnit = exerciseTrainingType === 'bodyweight' ? '次' : exerciseTrainingType === 'timed' ? '秒' : 'kg';
       } else {
         defaultCalcType = rawDefaultType ?? 'machine';
         if (!rawDefaultType) {
@@ -674,14 +1049,22 @@ export function normalizeBackupObject(
         createdAt = sortedLogs.length > 0 ? sortedLogs[0].date : today;
       }
 
+      let goals: TrainingGoal[] | undefined;
+      if (ex.goals !== undefined) {
+        const normalizedGoals = normalizeGoals(ex.goals, `${base}.goals`, exLabel, push);
+        if (normalizedGoals && normalizedGoals.length > 0) goals = normalizedGoals;
+      }
+
       exercises.push({
         id,
         name,
         bodyPart,
+        ...(exerciseTrainingType ? { trainingType: exerciseTrainingType } : {}),
         defaultCalcType,
         defaultUnit,
         createdAt,
         logs,
+        ...(goals ? { goals } : {}),
       });
     });
   }
@@ -730,16 +1113,37 @@ export function normalizeBackupObject(
   const sortedBodyRecords = canonicalizeBodyRecords(bodyRecords);
   const hasV2OnlyPayload =
     sortedBodyRecords.length > 0 || hasNonDefaultBodyGoal(settings.bodyGoal);
+  const hasV3OnlyPayload =
+    settings.restTimerEnabled === true ||
+    exercises.some(
+      (ex) =>
+        ex.trainingType !== undefined ||
+        (ex.goals && ex.goals.length > 0) ||
+        ex.logs.some(
+          (log) => log.trainingType !== undefined || (log.entries ?? []).some((entry) => entry.trainingType !== undefined),
+        ),
+    );
   if (raw.version === 1 && hasV2OnlyPayload) {
     push(
       'version',
       'version: 1 不能包含非空 bodyRecords 或非默认 bodyGoal（旧客户端重新保存会丢失这些数据）；含身体数据时请使用 version: 2',
     );
+  } else if (raw.version === 1 && hasV3OnlyPayload) {
+    push(
+      'version',
+      'version: 1 不能包含训练类型、个人目标或组间计时设置（旧客户端重新保存会丢失这些数据）；请使用 version: 3',
+    );
+  }
+  if (raw.version === 2 && hasV3OnlyPayload) {
+    push(
+      'version',
+      'version: 2 不能包含训练类型、个人目标或组间计时设置；含这些数据时请使用 version: 3',
+    );
   }
 
   if (errors.length > 0) return { ok: false, errors };
 
-  const version: DataVersion = hasV2OnlyPayload ? 2 : 1;
+  const version: DataVersion = hasV3OnlyPayload ? 3 : hasV2OnlyPayload ? 2 : 1;
   return {
     ok: true,
     data: {
@@ -848,6 +1252,7 @@ export function buildExportBackup(data: AppData, theme: Theme, now: Date = new D
       inactivityThresholdDays: canonical.settings.inactivityThresholdDays,
       ...(profile ? { profile } : {}),
       ...(canonical.settings.bodyGoal ? { bodyGoal: canonical.settings.bodyGoal } : {}),
+      ...(canonical.settings.restTimerEnabled ? { restTimerEnabled: true } : {}),
       theme,
     },
     bodyParts: [...canonical.bodyParts],

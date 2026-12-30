@@ -9,6 +9,7 @@ import type {
   SetEntry,
   Settings,
   Theme,
+  TrainingGoal,
   WorkoutLog,
 } from './types';
 import { Check } from 'lucide-react';
@@ -36,6 +37,7 @@ import {
   deleteLog as deleteLogPure,
   deleteSetEntries as deleteSetEntriesPure,
   deriveExercise,
+  replaceSetEntry,
   resolveActivePart,
   simulateLogDraft,
   updateSettings,
@@ -74,6 +76,15 @@ import {
   type BodyMetricField,
 } from './utils/bodyRecords';
 import { deriveBodyChanges, formatShortDate, type BodyPeriod, type MetricKey } from './utils/bodyChanges';
+import { GoalDetail, GoalEditor } from './components/GoalSheets';
+import {
+  describeGoalRule,
+  endGoal,
+  pauseGoal,
+  resumeGoal,
+  saveGoal,
+  type GoalProgressInput,
+} from './utils/goals';
 
 type SheetState =
   | { type: 'training-review' | 'exercise-review' }
@@ -86,6 +97,8 @@ type SheetState =
   | { type: 'edit-log'; logId: string }
   | { type: 'edit-entry'; logId: string; entryId: string; setNumber: number }
   | { type: 'edit-action' }
+  | { type: 'goal-edit'; exerciseId: string }
+  | { type: 'goal-detail'; exerciseId: string }
   | null;
 
 const storage: SnapshotStorage = browserStorage();
@@ -273,8 +286,9 @@ export default function App() {
         today,
         period: 28,
         goal: bodyGoal,
+        settings: data.settings,
       }),
-    [data.exercises, data.bodyRecords, today, bodyGoal],
+    [data.exercises, data.bodyRecords, data.settings, today, bodyGoal],
   );
   const bodyDetailReport = useMemo(
     () =>
@@ -284,8 +298,9 @@ export default function App() {
         today,
         period: bodyPeriod,
         goal: bodyGoal,
+        settings: data.settings,
       }),
-    [data.exercises, data.bodyRecords, today, bodyPeriod, bodyGoal],
+    [data.exercises, data.bodyRecords, data.settings, today, bodyPeriod, bodyGoal],
   );
   const hasTodayBodyRecord = useMemo(
     () => getBodyRecords(data).some((record) => record.date === today),
@@ -293,7 +308,7 @@ export default function App() {
   );
 
   // 写入核心数据：只有持久化成功才更新内存状态（调用方决定是否提示成功）。
-  // 写入前统一规范化身体记录/关注点与 version（1/2），杜绝 v1 夹带新字段被旧客户端覆盖丢失。
+  // 写入前统一规范化身体记录/关注点与 version（1/2/3），杜绝旧版本夹带新字段被旧客户端覆盖丢失。
   // 本地原始数据损坏时启用写入保护，任何写入都不会覆盖原值；仅成功导入或存储恢复正常后解除。
   const persistData = useCallback(
     (next: AppData): boolean => {
@@ -602,11 +617,13 @@ export default function App() {
       const result = appendSetsToDay(dataRef.current, {
         exerciseId: draft.exerciseId,
         date: draft.date ?? todayNow,
+        trainingType: draft.trainingType,
         calcType: draft.calcType,
         unit: draft.unit,
         values: draft.values,
         feeling: draft.feeling,
         reps: draft.reps,
+        durationSec: draft.durationSec,
         count: draft.count,
         today: todayNow,
       });
@@ -674,6 +691,12 @@ export default function App() {
         todayRef.current = todayNow;
         setToday(todayNow);
       }
+      // 编辑单组前的原始值：成功后提供「撤销」，恢复原值（含未填次数）并保留组号与体感
+      const prevExercise = dataRef.current.exercises.find((ex) => ex.id === info.exerciseId);
+      const prevEntry =
+        info.mode === 'edit-entry' && info.entryId
+          ? prevExercise?.logs.find((log) => log.id === info.logId)?.entries?.find((entry) => entry.id === info.entryId) ?? null
+          : null;
       if (!persistData(nextData)) return false;
 
       const exercise = nextData.exercises.find((ex) => ex.id === info.exerciseId);
@@ -690,12 +713,29 @@ export default function App() {
         const stage = derived.currentStage;
         if (info.outcome === 'overwritten') {
           notify(`已覆盖该日记录 · 当前 ${stage?.count ?? 0} 次`);
+        } else if (info.rescheduled) {
+          const moved = exercise.logs.find((log) => log.id === info.logId);
+          notify(`已改期至 ${moved?.date ?? ''} · 保留 ${moved?.entries?.length ?? 1} 组并整体重算`);
         } else if (info.outcome === 'updated') {
-          notify(
-            info.mode === 'edit-entry'
-              ? '该组记录已更新，主力重量已重算'
-              : `记录已更新 · 当前 ${stage?.count ?? 0} 次`,
-          );
+          if (info.mode === 'edit-entry') {
+            notify('该组记录已更新，主力重量已重算', prevEntry ? {
+              label: '撤销',
+              onClick: () => {
+                const restored = replaceSetEntry(dataRef.current, info.exerciseId, info.logId, prevEntry);
+                if (!restored.ok) {
+                  notify(restored.error);
+                  return;
+                }
+                if (!persistData(restored.data)) {
+                  notify('撤销失败：无法写入本地存储');
+                  return;
+                }
+                notify('已撤销刚才的编辑，恢复为修改前的内容');
+              },
+            } : undefined);
+          } else {
+            notify(`记录已更新 · 当前 ${stage?.count ?? 0} 次`);
+          }
         } else if (stage) {
           notify(`已记录 · ${stage.totalWeight} ${stage.unit} · 累计 ${stage.count} 次`);
         }
@@ -767,6 +807,84 @@ export default function App() {
     // 返回原筛选页：保留当前 activePart
     navigate(HOME_HASH);
   }, [navigate, notify, persistData]);
+
+  // ---- 个人训练目标：每个动作最多一个进行中 / 暂停的目标，随数据一起持久化与备份 ----
+  const applyExerciseMutation = useCallback(
+    (
+      exerciseId: string,
+      mutate: (
+        exercise: AppData['exercises'][number],
+        todayNow: string,
+      ) =>
+        | { ok: true; exercise: AppData['exercises'][number]; goal?: TrainingGoal }
+        | { ok: false; message: string },
+    ): { ok: boolean; message?: string } => {
+      const todayNow = localToday();
+      refreshToday();
+      const latest = readLatestPersistedData();
+      const exercise = latest.exercises.find((ex) => ex.id === exerciseId);
+      if (!exercise) return { ok: false, message: '动作不存在' };
+      const result = mutate(exercise, todayNow);
+      if (!result.ok) return { ok: false, message: result.message };
+      const next: AppData = {
+        ...latest,
+        exercises: latest.exercises.map((ex) => (ex.id === exerciseId ? result.exercise : ex)),
+      };
+      if (!persistData(next)) return { ok: false, message: '保存失败：无法写入本地存储，原目标未改变' };
+      return { ok: true };
+    },
+    [persistData, readLatestPersistedData, refreshToday],
+  );
+
+  const handleSaveGoal = useCallback(
+    (exerciseId: string, input: GoalProgressInput): { ok: boolean; message?: string } => {
+      const res = applyExerciseMutation(exerciseId, (exercise, todayNow) => {
+        const saved = saveGoal(exercise, input, todayNow);
+        if (!saved.ok) return { ok: false as const, message: saved.errors[0] ?? '目标无效' };
+        return { ok: true as const, exercise: saved.exercise, goal: saved.goal };
+      });
+      if (res.ok) {
+        const savedExercise = dataRef.current.exercises.find((ex) => ex.id === exerciseId);
+        const goal = savedExercise?.goals?.at(-1);
+        if (goal) notify(`目标已保存 · ${describeGoalRule(goal)}`);
+      }
+      return res;
+    },
+    [applyExerciseMutation, notify],
+  );
+
+  const handlePauseGoal = useCallback(
+    (exerciseId: string): boolean =>
+      applyExerciseMutation(exerciseId, (exercise, todayNow) => {
+        const goal = exercise.goals?.find((g) => g.status === 'active');
+        if (!goal) return { ok: false as const, message: '没有进行中的目标' };
+        const next = pauseGoal(exercise, goal.id, todayNow);
+        return next ? { ok: true as const, exercise: next } : { ok: false as const, message: '暂停失败' };
+      }).ok,
+    [applyExerciseMutation],
+  );
+
+  const handleResumeGoal = useCallback(
+    (exerciseId: string): boolean =>
+      applyExerciseMutation(exerciseId, (exercise, todayNow) => {
+        const goal = exercise.goals?.find((g) => g.status === 'paused');
+        if (!goal) return { ok: false as const, message: '没有暂停中的目标' };
+        const next = resumeGoal(exercise, goal.id, todayNow);
+        return next ? { ok: true as const, exercise: next } : { ok: false as const, message: '恢复失败' };
+      }).ok,
+    [applyExerciseMutation],
+  );
+
+  const handleEndGoal = useCallback(
+    (exerciseId: string): boolean =>
+      applyExerciseMutation(exerciseId, (exercise, todayNow) => {
+        const goal = exercise.goals?.find((g) => g.status === 'active' || g.status === 'paused');
+        if (!goal) return { ok: false as const, message: '没有可结束的目标' };
+        const next = endGoal(exercise, goal.id, todayNow);
+        return next ? { ok: true as const, exercise: next } : { ok: false as const, message: '结束失败' };
+      }).ok,
+    [applyExerciseMutation],
+  );
 
   const handleSaveSettings = useCallback(
     (settings: Settings): boolean => {
@@ -888,10 +1006,28 @@ export default function App() {
   let sheetContent: ReactNode = null;
   if (sheet?.type === 'training-review') {
     sheetTitle = '训练复盘';
-    sheetContent = <TrainingReview exercises={data.exercises} today={today} />;
+    sheetContent = <TrainingReview exercises={data.exercises} today={today} settings={data.settings} />;
   } else if (sheet?.type === 'exercise-review' && currentExercise) {
     sheetTitle = '动作复盘';
-    sheetContent = <ExerciseReview exercise={currentExercise} today={today} />;
+    sheetContent = <ExerciseReview exercise={currentExercise} today={today} settings={data.settings} />;
+  } else if (sheet?.type === 'goal-edit' && currentExercise && currentDerived) {
+    sheetTitle = '训练目标';
+    const goalExerciseId = sheet.exerciseId;
+    sheetContent = (
+      <GoalEditor
+        key={`goal-editor-${sheetSeq}`}
+        exercise={currentExercise}
+        derived={currentDerived}
+        today={today}
+        onSave={(input) => handleSaveGoal(goalExerciseId, input)}
+        onPause={() => handlePauseGoal(goalExerciseId)}
+        onResume={() => handleResumeGoal(goalExerciseId)}
+        onEnd={() => handleEndGoal(goalExerciseId)}
+      />
+    );
+  } else if (sheet?.type === 'goal-detail' && currentExercise) {
+    sheetTitle = '目标详情';
+    sheetContent = <GoalDetail key={`goal-detail-${sheetSeq}`} exercise={currentExercise} today={today} />;
   } else if (sheet?.type === 'body-record') {
     sheetTitle = sheet.mode === 'edit' ? '编辑身体记录' : '记录身体数据';
     const returnToHistory = sheet.returnToHistory;
@@ -1066,6 +1202,7 @@ export default function App() {
         key={`edit-action-${sheetSeq}-${currentExercise.id}`}
         data={data}
         exercise={currentExercise}
+        today={today}
         onCommit={handleEditActionCommit}
         onDone={() => undefined}
       />
@@ -1128,10 +1265,13 @@ export default function App() {
               exercise={currentExercise}
               derived={currentDerived}
               today={today}
+              settings={data.settings}
               onBack={goHome}
               onReview={() => openSheet({ type: 'exercise-review' })}
               onEditAction={() => openSheet({ type: 'edit-action' })}
               onDeleteAction={handleDeleteExercise}
+              onOpenGoalEditor={() => openSheet({ type: 'goal-edit', exerciseId: route.id })}
+              onOpenGoalDetail={() => openSheet({ type: 'goal-detail', exerciseId: route.id })}
               onQuickLogSet={handleQuickLogSet}
               previewDate={(date, weight) => simulateLogDraft(data, {
                 exerciseId: route.id,

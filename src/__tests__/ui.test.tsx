@@ -247,14 +247,14 @@ describe('首页、部位筛选与 T01 / T02', () => {
     expect(card).toHaveAttribute('data-hint', 'true');
     expect(within(card).getByTestId('hint-bar')).toBeInTheDocument();
     expect(within(card).getByTestId('hint-icon')).toBeInTheDocument();
-    expect(within(card).getByTestId('hint-icon')).toHaveAttribute('aria-label', '需要增加重量');
-    expect(within(card).getByTestId('hint-text')).toHaveTextContent('需要增加重量');
+    expect(within(card).getByTestId('hint-icon')).toHaveAttribute('aria-label', '同重已练 3 天，查看表现');
+    expect(within(card).getByTestId('hint-text')).toHaveTextContent('同重已练 3 天，查看表现');
     const summary = within(card).getByTestId('summary');
     expect(summary).toHaveTextContent('维持 3 次 · 今天');
     expect(summary.querySelector('.text-amber')).toHaveTextContent('维持 3 次');
     // 第二行只有一行内容，不出现第三行
     await openDetail('ex_a', user);
-    expect(screen.getByTestId('detail-hint')).toHaveTextContent('需要增加重量');
+    expect(screen.getByTestId('detail-hint')).toHaveTextContent('同重已练 3 天，查看表现');
     expect(screen.getByTestId('detail-hint-bar')).toBeInTheDocument();
   });
 
@@ -391,7 +391,7 @@ describe('写入流程与反馈', () => {
     expect(stored().exercises[0].logs).toHaveLength(4);
     expect(stored().exercises[0].logs.filter((l) => l.date === TODAY)).toHaveLength(1);
     expect(screen.getByTestId('detail-count')).toHaveTextContent('4 次');
-    expect(screen.getByTestId('detail-hint')).toHaveTextContent('需要增加重量');
+    expect(screen.getByTestId('detail-hint')).toHaveTextContent('同重已练 4 天，查看表现');
     expect(screen.getByTestId('detail-span')).toHaveTextContent('跨度 9 天');
     expect(screen.getByTestId('toast')).toHaveTextContent('合适');
   });

@@ -5,10 +5,19 @@ import type {
   EffortLevel,
   Exercise,
   SetEntry,
+  Settings,
+  TrainingType,
 } from '../types';
 import { addCalendarDays, calendarDaysBetween } from './date';
 import { BODY_METRIC_RULES } from './bodyRecords';
 import { CALC_TYPE_LABELS, formatWeightMilli } from './weight';
+import {
+  TRAINING_TYPE_LABELS,
+  getLogTrainingType,
+  getTrainingType,
+} from './trainingTypes';
+import { findProgress } from './progress';
+import { describeGoalRule, goalAchievementDates } from './goals';
 import {
   EFFORT_LABELS,
   deriveRealDayPerformance,
@@ -405,6 +414,8 @@ export interface ActionComparison {
   samples: ActionDaySample[];
   calcType: CalcType | null;
   unit: string | null;
+  /** 整组或目标成绩等独立证据（列在动作证据下，不计入四日比较的票数/分母） */
+  extraNotes: string[];
 }
 
 function toDaySample(
@@ -512,11 +523,35 @@ function skipReason(first: readonly ActionDaySample[], last: readonly ActionDayS
 }
 
 export function compareExerciseAction(
-  exercise: Pick<Exercise, 'id' | 'name'>,
+  exercise: Pick<Exercise, 'id' | 'name' | 'trainingType'>,
   logsInWindow: readonly Exercise['logs'][number][],
   timeline: BodyTimeline,
   orderIndex = 0,
 ): ActionComparison {
+  // 新训练类型（自重 / 辅助 / 计时）或窗口内包含新类型记录：四日比较暂未就绪，明确列为「暂未比较」，不计入分母
+  const currentType: TrainingType = getTrainingType(exercise);
+  const nonWeightedTypes = new Set<TrainingType>();
+  if (currentType !== 'weighted') nonWeightedTypes.add(currentType);
+  for (const log of logsInWindow) {
+    const logType = getLogTrainingType(log);
+    if (logType !== 'weighted') nonWeightedTypes.add(logType);
+  }
+  if (nonWeightedTypes.size > 0) {
+    const labels = Array.from(nonWeightedTypes).map((type) => TRAINING_TYPE_LABELS[type]).join(' / ');
+    return {
+      exerciseId: exercise.id,
+      name: exercise.name,
+      orderIndex,
+      status: 'skip',
+      why: `该动作使用${labels}训练类型，身体变化的四日主力单组表现比较暂未就绪；列为暂未比较，不挤入分母，原始记录照常保留。`,
+      first: [],
+      last: [],
+      samples: [],
+      calcType: null,
+      unit: null,
+      extraNotes: [],
+    };
+  }
   const sorted = [...logsInWindow]
     .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
   // 每个本地日算一天（防御性去重，正常存储已保证同动作同日唯一）
@@ -576,6 +611,7 @@ export function compareExerciseAction(
     samples,
     calcType: uniformMeta.calcType,
     unit: uniformMeta.unit,
+    extraNotes: [],
   };
 }
 
@@ -672,10 +708,10 @@ export interface BodyChangesReport {
 function actionFocusShort(counts: { up: number; down: number; same: number; mixed: number; n: number }): string {
   const { up, down, same, mixed, n } = counts;
   if (!n) return '动作暂无可比样本';
-  if (down > 0) return `${down} 个动作表现较低`;
-  if (up > 0) return `${up} 个动作提升`;
-  if (same === n) return '可比动作表现持平';
-  if (mixed > 0) return '动作表现交错';
+  if (down > 0) return `${down} 个动作主力单组表现较低`;
+  if (up > 0) return `${up} 个动作主力单组表现提升`;
+  if (same === n) return '可比动作主力单组表现持平';
+  if (mixed > 0) return '主力单组表现交错';
   return '可比动作已列出';
 }
 
@@ -800,11 +836,11 @@ function buildSummary(args: {
       if (items.length === 0) {
         const sub = allBodyRecordCount > 0
           ? `所选期间没有身体测量；历史中有 ${allBodyRecordCount} 天记录可在「历史」查看，旧资料不当作本期测量。体重或腰围任选一项即可补记。`
-          : '体重、腰围任选一项即可保存。动作表现会从训练记录中自动整理，不需要先填性别、年龄等资料。';
+          : '体重、腰围任选一项即可保存。主力单组表现会从训练记录中自动整理，不需要先填性别、年龄等资料。';
         return { title: '从一笔体重或腰围开始', sub, evidence: defaultEvidence() };
       }
       if (n > 0) {
-        const title = up > 0 ? `${up} 个动作表现提升` : trainingText;
+        const title = up > 0 ? `${up} 个动作主力单组表现提升` : trainingText;
         const subParts = uniqueStrings([
           up > 0 ? trainingText : '',
           '本期没有身体测量，身体记录可以一直留空；只记体重或腰围也能逐步看到身体变化。',
@@ -887,7 +923,7 @@ function buildSummary(args: {
       const metricLines = goal === 'muscleGain' ? [cLine, wLine] : [wLine, cLine];
       const subParts = uniqueStrings([
         ...metricLines,
-        down > 0 && title !== `${down} 个动作表现较低` ? `${down} 个动作同时表现较低` : '',
+        down > 0 && title !== `${down} 个动作主力单组表现较低` ? `${down} 个动作同时表现较低` : '',
         up === 0 && down === 0 && n > 0 ? trainingText : '',
       ]);
       return { title, sub: subParts.join('。'), evidence: defaultEvidence() };
@@ -963,11 +999,13 @@ export function deriveBodyChanges(input: {
   today: string;
   period?: BodyPeriod;
   goal?: BodyGoal;
+  settings?: Pick<Settings, 'inactivityThresholdDays'>;
 }): BodyChangesReport {
   const period: BodyPeriod = input.period === 90 ? 90 : 28;
   const goal: BodyGoal = input.goal && input.goal !== undefined ? input.goal : 'balanced';
   const timeline = deriveBodyTimeline(input.today, period);
   const allBodyRecords: readonly BodyRecord[] = input.bodyRecords ?? [];
+  const threshold = input.settings ?? { inactivityThresholdDays: 30 };
 
   const weight = deriveMetricResult('weight', allBodyRecords, timeline);
   const waist = deriveMetricResult('waist', allBodyRecords, timeline);
@@ -981,7 +1019,25 @@ export function deriveBodyChanges(input: {
       (log) => log.date >= timeline.windowStart && log.date <= timeline.windowEnd,
     );
     if (logsInWindow.length === 0) return;
-    items.push(compareExerciseAction(exercise, logsInWindow, timeline, index));
+    const item = compareExerciseAction(exercise, logsInWindow, timeline, index);
+    // 整组或目标成绩独立列在动作证据下，同一动作不多投一票（不改变 status / 分母）
+    if (item.status !== 'skip') {
+      const notes: string[] = [];
+      for (const ach of findProgress(exercise, threshold)) {
+        if (ach.isRecord && ach.date >= timeline.windowStart && ach.date <= timeline.windowEnd) {
+          notes.push(`${ach.date} · ${ach.headline}`);
+        }
+      }
+      for (const g of exercise.goals ?? []) {
+        for (const date of goalAchievementDates(exercise, g)) {
+          if (date >= timeline.windowStart && date <= timeline.windowEnd) {
+            notes.push(`${date} · 目标达成：${describeGoalRule(g)}`);
+          }
+        }
+      }
+      item.extraNotes = Array.from(new Set(notes));
+    }
+    items.push(item);
   });
 
   const countStatus = (status: ActionStatus) =>

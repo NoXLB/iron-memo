@@ -292,7 +292,7 @@ for (const theme of ['light', 'dark']) {
     };
   });
   record('320 窄屏长名称 + 自定义单位 + 提示：卡片高度与两行结构不破、提示文字收折但保留 ArrowUp 图标与 aria-label、无横向溢出',
-    m.hintIconVisible && m.hintIconAria === '需要增加重量' && m.hintTextDisplay === 'none' && m.scrollWidth <= m.innerWidth && m.cardHeight <= 72 && m.hasThirdRow === 1 && errors.length === 0,
+    m.hintIconVisible && m.hintIconAria === '同重已练 4 天，查看表现' && m.hintTextDisplay === 'none' && m.scrollWidth <= m.innerWidth && m.cardHeight <= 72 && m.hasThirdRow === 1 && errors.length === 0,
     JSON.stringify(m));
   await page.screenshot({ path: path.join(outDir, '03-narrow-long-dark-320x568.png') });
   await context.close();
@@ -850,6 +850,14 @@ for (const theme of ['light', 'dark']) {
     if (!sim?.includes('补录 ' + date)) throw new Error(`补录模拟未显示对应日期 ${date}: ${sim}`);
     await page.click('[data-testid="apply-parameter"]');
     await page.waitForFunction(() => !document.querySelector('[data-testid="bottom-sheet"]'));
+    if (date === '2026-12-07') {
+      // 目标日（12/07）早于首条记录（12/13）：按新规则底栏不自动带入之后的 45 kg，需用户明确设置重量
+      await page.click('[data-testid="update-weight-button"]');
+      await page.waitForSelector('[data-testid="bottom-sheet"]');
+      await page.fill('#log-weight', '45');
+      await page.click('[data-testid="apply-parameter"]');
+      await page.waitForFunction(() => !document.querySelector('[data-testid="bottom-sheet"]'));
+    }
     await page.click('[data-testid="feel-btn-good"]');
     await page.waitForFunction((d) => JSON.parse(localStorage.getItem('fitness_tracker_data_v1')).exercises.find((e) => e.name === '卧推').logs.some((l) => l.date === d), date);
   }

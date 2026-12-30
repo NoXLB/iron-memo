@@ -242,3 +242,106 @@ test('SCF upload/restore/list roundtrips v2 body records and keeps v1 snapshots 
   assert.equal(list.json.versions[0].bodyRecordCount, 1);
   assert.equal(list.json.versions[0].formatVersion, 2);
 });
+
+test('SCF accepts v3 (training types / goals / rest timer), rejects v3 fields smuggled into v1/v2 and bare v3', () => {
+  const goal = {
+    id: 'goal_1',
+    trainingType: 'weighted',
+    calcType: 'machine',
+    unit: 'kg',
+    weight: 60,
+    setCount: 3,
+    minValue: 8,
+    maxValue: 12,
+    status: 'active',
+    startDate: '2026-12-21',
+  };
+  const v3Timer = { ...v1Payload('timer'), version: 3, settings: { maintainAlertThreshold: 4, inactivityThresholdDays: 30, theme: 'dark', restTimerEnabled: true } };
+  const v3Goal = { ...v1Payload('goal'), version: 3, exercises: [{ ...v1Payload('goal').exercises[0], goals: [goal] }] };
+  const v3Bodyweight = {
+    ...v1Payload('bw'),
+    version: 3,
+    exercises: [{
+      id: 'ex_bw', name: '俯卧撑', bodyPart: '胸', defaultCalcType: 'machine', defaultUnit: '次', createdAt: '2026-12-01', trainingType: 'bodyweight',
+      logs: [{ id: 'l_bw', date: '2026-12-21', trainingType: 'bodyweight', entries: [{ id: 'e_bw', trainingType: 'bodyweight', reps: 15, feeling: 'good' }] }],
+    }],
+  };
+  const v3Assisted = {
+    ...v1Payload('as'),
+    version: 3,
+    exercises: [{
+      id: 'ex_as', name: '辅助引体', bodyPart: '背', defaultCalcType: 'machine', defaultUnit: 'kg', createdAt: '2026-12-01', trainingType: 'assisted',
+      logs: [{ id: 'l_as', date: '2026-12-21', trainingType: 'assisted', calcType: 'machine', unit: 'kg', totalWeight: 25, entries: [{ id: 'e_as', trainingType: 'assisted', calcType: 'machine', unit: 'kg', totalWeight: 25, reps: 8, feeling: 'good' }] }],
+    }],
+  };
+  const v3Timed = {
+    ...v1Payload('td'),
+    version: 3,
+    exercises: [{
+      id: 'ex_td', name: '平板支撑', bodyPart: '腹', defaultCalcType: 'machine', defaultUnit: '秒', createdAt: '2026-12-01', trainingType: 'timed',
+      logs: [{ id: 'l_td', date: '2026-12-21', trainingType: 'timed', entries: [{ id: 'e_td', trainingType: 'timed', durationSec: 65, feeling: 'good' }] }],
+    }],
+  };
+  const v3BodyAndGoal = { ...v3Goal, bodyRecords: [{ date: '2026-12-21', weightKg: 75 }], settings: { maintainAlertThreshold: 4, inactivityThresholdDays: 30, bodyGoal: 'fatLoss' } };
+
+  for (const [name, obj] of Object.entries({ v3Timer, v3Goal, v3Bodyweight, v3Assisted, v3Timed, v3BodyAndGoal })) {
+    const res = inspectBackupJson(JSON.stringify(obj));
+    assert.equal(res.ok, true, `${name} should be accepted: ${res.error || ''}`);
+    assert.equal(res.formatVersion, 3, name);
+  }
+  assert.equal(inspectBackupJson(JSON.stringify(v3Timer)).restTimerEnabled, true);
+
+  const badCases = [
+    // 裸 version 3（没有任何 v3 字段）
+    { ...v1Payload('bare3'), version: 3 },
+    // v1 / v2 夹带 v3 字段
+    { ...v1Payload('smug1'), version: 1, settings: { maintainAlertThreshold: 4, inactivityThresholdDays: 30, restTimerEnabled: true } },
+    { ...v1Payload('smug2'), version: 2, exercises: [{ ...v1Payload('smug2').exercises[0], goals: [goal] }] },
+    { ...v1Payload('smug3'), version: 2, exercises: [{ ...v1Payload('smug3').exercises[0], trainingType: 'bodyweight' }] },
+    { ...v1Payload('smug4'), version: 2, exercises: [{ ...v1Payload('smug4').exercises[0], logs: [{ ...v1Payload('smug4').exercises[0].logs[0], trainingType: 'assisted' }] }] },
+    // 结构错误
+    { ...v3Timer, settings: { ...v3Timer.settings, restTimerEnabled: 'yes' } },
+    { ...v3Goal, exercises: [{ ...v3Goal.exercises[0], goals: [{ ...goal, status: 'unknown' }] }] },
+    { ...v3Goal, exercises: [{ ...v3Goal.exercises[0], goals: [{ ...goal, minValue: 0 }] }] },
+    { ...v3DeclaredInvalid(), version: 4 },
+  ];
+  for (const item of badCases) {
+    assert.equal(inspectBackupJson(JSON.stringify(item)).ok, false, JSON.stringify(item));
+  }
+  function v3DeclaredInvalid() {
+    return v3Timer;
+  }
+});
+
+test('SCF upload/restore/list roundtrips v3 goals + rest timer + training type and keeps v1 readable', async () => {
+  const h = makeHarness();
+  const alice = await h.loginAs('alice@qq.com');
+  const goal = {
+    id: 'goal_cloud_1', trainingType: 'weighted', calcType: 'machine', unit: 'kg', weight: 60,
+    setCount: 3, minValue: 8, maxValue: 12, status: 'active', startDate: '2026-12-21',
+  };
+  const v3Obj = {
+    ...v1Payload('cloud_v3'),
+    version: 3,
+    settings: { maintainAlertThreshold: 4, inactivityThresholdDays: 30, restTimerEnabled: true, theme: 'dark' },
+    exercises: [{ ...v1Payload('cloud_v3').exercises[0], goals: [goal] }],
+  };
+  const v3Raw = JSON.stringify(v3Obj);
+  const up = await h.call('POST', '/v1/backups', {
+    cookie: alice.cookie,
+    csrf: alice.csrf,
+    body: { commitId: 'commit_v3_day1', contentSha256: sha256Hex(v3Raw), baseVersion: null, kind: 'auto', data: v3Raw },
+  });
+  assert.equal(up.status, 201);
+  assert.equal(up.json.receipt.formatVersion, 3);
+  const restored = await h.call('GET', `/v1/backups/${up.json.receipt.date}/${up.json.receipt.slot}`, { cookie: alice.cookie });
+  assert.equal(restored.status, 200);
+  const parsed = JSON.parse(restored.body);
+  assert.equal(parsed.version, 3);
+  assert.equal(parsed.settings.restTimerEnabled, true);
+  assert.deepEqual(parsed.exercises[0].goals, [goal]);
+
+  // 老快照仍可读取
+  const v1Raw = JSON.stringify(v1Payload('cloud_v1_old'));
+  assert.equal(inspectBackupJson(v1Raw).ok, true);
+});

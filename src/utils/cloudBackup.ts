@@ -29,7 +29,7 @@ export interface CloudVersionSummary {
   logCount?: number;
   bodyPartCount?: number;
   bodyRecordCount?: number;
-  formatVersion?: 1 | 2;
+  formatVersion?: 1 | 2 | 3;
   metaMissing?: boolean;
   repaired?: boolean;
 }
@@ -95,7 +95,7 @@ export function isCloudBackupConfigured(): boolean {
   return getBackupApiBaseUrl() !== null;
 }
 
-/** 构造紧凑备份 JSON（含 exportedAt；纯训练数据为 v1，含身体记录/非默认关注点为 v2） */
+/** 构造紧凑备份 JSON（含 exportedAt；按内容使用 v1、v2 或 v3，含训练类型/目标/组间计时时为 v3） */
 export function serializeCompactBackup(data: AppData, theme: Theme, now: Date = new Date()): string {
   return JSON.stringify(buildExportBackup(data, theme, now));
 }

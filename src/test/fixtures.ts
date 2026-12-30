@@ -63,10 +63,12 @@ export function makeExercise(
     id: overrides.id ?? 'ex_test',
     name: overrides.name ?? '测试动作',
     bodyPart: overrides.bodyPart ?? '胸',
+    ...(overrides.trainingType ? { trainingType: overrides.trainingType } : {}),
     defaultCalcType: overrides.defaultCalcType ?? 'machine',
     defaultUnit: overrides.defaultUnit ?? 'kg',
     createdAt: overrides.createdAt ?? '2026-12-01',
     logs,
+    ...(overrides.goals ? { goals: overrides.goals } : {}),
   };
 }
 
